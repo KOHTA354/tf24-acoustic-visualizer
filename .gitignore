@@ -7,3 +7,6 @@ data/raw/*.wav
 data/raw/music/*.wav
 data/processed/
 output/
+
+# macOS
+.DS_Store
