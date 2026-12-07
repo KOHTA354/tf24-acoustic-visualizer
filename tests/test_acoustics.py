@@ -118,6 +118,8 @@ def test_direction_vectors_unit_norm(dummy_run):
         d = df[[f"dir_x_{b.name}", f"dir_y_{b.name}", f"dir_z_{b.name}"]].to_numpy()
         norms = np.linalg.norm(d, axis=1)
         assert np.all(np.abs(norms - 1.0) < 1e-6), b.name
+        steps = np.degrees(np.arccos(np.clip(np.sum(d[1:] * d[:-1], axis=1) / (norms[1:] * norms[:-1]), -1, 1)))
+        assert steps.max() <= 6.0 + 1e-3, b.name  # 1フレーム最大回転 6°
         for col in ("magnitude_visual", "emission", "direction_change", "curl_strength"):
             v = df[f"{col}_{b.name}"].to_numpy()
             assert v.min() >= 0.0 and v.max() <= 1.0, (col, b.name)
