@@ -13,6 +13,74 @@ TF24 パイプラインの出力を、**黒背景・白い微細粒子・建築�
 
 ---
 
+## 最短セットアップ（自動構築スクリプト）
+
+手作業なしでネットワーク一式を組み立てる手順。§0 以降は、生成される構成の **設計説明とリファレンス** として読む。
+
+### 手順
+
+1. パイプラインで WAV と CSV を作っておく（例: `uv run tf24-td --input data/raw/music/test_track.wav`）。
+2. TouchDesigner を起動し、空のプロジェクトを **`<repo>/td/tf24_viewer.toe`** として保存する（*File > Save As*）。
+   以降の相対パス（`scripts/…`, `shaders/…`, `../output/…`, `../data/…`）はこの `.toe` の場所が基準になる。
+3. `/project1` に **Text DAT** を1つ置き、次のどちらかで `build_network.py` を読み込む。
+   - Text DAT の **File** パラメータに `build_network.py` を指定する（推奨。修正が自動で反映される）
+   - または `td/build_network.py` の中身を貼り付ける
+4. Text DAT を右クリック → **Run Script**（または Text DAT を選択して `Ctrl/Cmd + R`）。
+5. **Textport**（`Alt + T`）に構築レポートが出る。`issue` が 0 件なら完了。
+   出力は `/project1/tf24/OUT`。タイムラインを再生すると音声と同期して動く。
+
+`.toe` を `td/` 以外に保存した場合は、Textport で先に
+`TF24_TD_DIR = '/absolute/path/to/repo/td'` を実行してから同じ Text DAT を Run Script する（パスは絶対パスで設定される）。
+
+### 再実行（冪等）
+
+もう一度 Run Script すると `/project1/tf24` を **削除して作り直す**。手で変えたノードは消えるので、
+恒久的な変更は `td/` のファイル（またはスクリプト内の既定値）に入れること。
+
+### 外部ファイルとホットリロード
+
+| TouchDesigner 側 | ファイル | 役割 |
+|---|---|---|
+| `sim_pixel`（Text DAT → GLSL TOP `sim`） | `td/shaders/sim_pixel.glsl` | 粒子シミュレーション（発生・カールノイズ・TF24 誘導・八角形の壁/床/天井での反射） |
+| `points_vertex`（→ GLSL MAT `mat_points`） | `td/shaders/points_vertex.glsl` | 粒子を極小の点として描く |
+| `streaks_vertex`（→ GLSL MAT `mat_streaks`） | `td/shaders/streaks_vertex.glsl` | 速度方向の風の筋を描く |
+| `particle_pixel`（→ 両 GLSL MAT） | `td/shaders/particle_pixel.glsl` | 加算合成用の色出力 |
+| `hall_sop_py`（→ Script SOP） | `td/scripts/hall_sop.py` | 八角形ホールの床・天井の輪郭と縦の稜線 |
+| `floor_grid_sop_py`（→ Script SOP） | `td/scripts/floor_grid_sop.py` | 八角形に収めた 1 m 床グリッド |
+| `markers_sop_py`（→ Script SOP ×2） | `td/scripts/markers_sop.py` | 音源・TF24 のマーカー、実測ベクトルの針、直接音・床反射の経路 |
+| `timeline_sync`（Text DAT モジュール） | `td/scripts/timeline_sync.py` | タイムラインを 60 fps・CSV 行数に合わせる |
+| `scene_parexec`（Parameter Execute DAT） | `td/scripts/scene_parexec.py` | `Trackname` 変更・`Applytimeline`・`Resetsim` パルスへの反応 |
+| — | `td/build_network.py` | ネットワーク全体の生成 |
+
+各 DAT は **File = 相対パス**、**Sync to File = On** で読み込むので、エディタ（や Claude Code）でファイルを保存すると
+TouchDesigner 側に即座に反映される（GLSL は再コンパイル、Script SOP は再クック）。
+構築スクリプトは実行前後でこれらのファイルの内容を比較し、万一 TouchDesigner 側から書き換わっていたら元に戻す。
+CSV を読む `csv_table` も Sync to File が On なので、パイプラインを再実行すると自動で読み直される（TD 上で表を編集しないこと）。
+
+### `scene` コンポーネントで操作するもの
+
+| ページ | パラメータ |
+|---|---|
+| Track | `Trackname`（`<name>`、変更すると CSV・WAV・タイムラインが切り替わる）、`Avoffset`（音ズレ補正フレーム）、`Applytimeline` |
+| Hall | `Hallcx`, `Hallcz`, `Hallr`, `Halla`, `Ceiling`, `Src`, `Mic` |
+| Motion / Field / Spawn | 速度・抵抗・反発・拡散 / カール・TF24 誘導 / 発生率・コーン角・筋の長さ、`Resetsim` |
+| Look | `Camera`（Overview / Section / Plan） |
+
+### macOS（Apple Silicon / Metal）について
+
+- シェーダーには `#version` を書かない（TouchDesigner が付加する）。出力は `TDOutputSwizzle()`、
+  色バッファは `layout(location = 0) out vec4 fragColor[TD_NUM_COLOR_BUFFERS]` の TouchDesigner 規約に従う。
+- ベクトルの動的インデックスや配列定数を避け、分岐で値を選ぶ書き方にしている（MoltenVK での変換を安全にするため）。
+- コンピュートシェーダーは使っていない（GLSL TOP のピクセルシェーダーで状態を更新する）。
+
+### 構築スクリプトの限界
+
+TouchDesigner のビルドによってオペレータ型名・パラメータ名・メニュー値が異なるため、
+スクリプトは候補を順に試し、設定できなかった項目を **エラーで止めずに** レポート（Textport と `/project1/tf24/build_report`）に列挙する。
+レポートに出た項目は、§0 以降の説明を見て手で補うこと。
+
+---
+
 ## 0. 設計方針 — なぜ particlesGPU をやめるか
 
 ### 0-1. 旧構成が「上端で燃える塊」になった原因
@@ -193,10 +261,10 @@ XYZ 型は内部名が `Srcx`, `Srcy`, `Srcz` のように展開される。
 
 | オペレータ | 設定 |
 |---|---|
-| `pos_init` | Constant TOP、解像度 **512 × 256**（= 131,072 粒子）、Pixel Format **32-bit float (RGBA)**、Color = `(0, 0, 0)`、**Alpha = `1000`**（年齢が寿命を超えた＝未使用の状態で開始） |
+| `pos_init` | Constant TOP、解像度 **512 × 256**（= 131,072 粒子）、Pixel Format **32-bit float (RGBA)**、RGBA = `(0, 0, 0, 0)`（w = 0 は「未使用（死んだ）粒子」。生存中は w = 1 + 年齢） |
 | `vel_init` | 同じ解像度・フォーマット、RGBA = `(0, 0, 0, 0)` |
 | `fb_pos` / `fb_vel` | Target TOP = `sel_pos` / `sel_vel`。リセットしたいときは **Reset** をパルス |
-| `sim` | GLSL TOP。Output Resolution = Use Input、Pixel Format = **32-bit float (RGBA)**、**# of Color Buffers = 4**、Pixel Shader = 下の `sim_pixel` Text DAT |
+| `sim` | GLSL TOP。Output Resolution = Use Input、Pixel Format = **32-bit float (RGBA)**、**# of Color Buffers = 4**、Pixel Shader = `sim_pixel` Text DAT（`td/shaders/sim_pixel.glsl`） |
 | `sel_*` | Render Select TOP。TOP = `sim`、Color Buffer Index = `0` / `1` / `2` / `3` |
 
 GPU が厳しい場合は解像度を **512 × 128**（65,536 粒子）に下げる（シェーダーの変更は不要）。
@@ -205,9 +273,9 @@ GPU が厳しい場合は解像度を **512 × 128**（65,536 粒子）に下げ
 
 | Uniform Name | 値（x, y, z, w） |
 |---|---|
-| `uTime` | `me.time.seconds` |
+| `uTime` | `absTime.seconds` |
 | `uDt` | `1/60` |
-| `uFrame` | `me.time.frame` |
+| `uFrame` | `absTime.frame`（タイムライン停止中も乱数を変えるため） |
 | `uSrc` | `op('scene').par.Srcx`, `…Srcy`, `…Srcz` |
 | `uMic` | `op('scene').par.Micx`, `…Micy`, `…Micz` |
 | `uHall` | `op('scene').par.Hallcx`, `op('scene').par.Hallcz`, `op('scene').par.Hallr`, `(op('scene').par.Hallr + op('scene').par.Halla) / 2**0.5` |
@@ -224,175 +292,17 @@ GPU が厳しい場合は解像度を **512 × 128**（65,536 粒子）に下げ
 
 （`scene.par.X` は `op('scene').par.X` の略記。実際には `op('scene').par.Speed` のように書く。）
 
-### 4-3. シェーダー（Text DAT `sim_pixel`）
+### 4-3. シェーダー（`td/shaders/sim_pixel.glsl`）
 
-```glsl
-// TF24 particle simulation — GLSL TOP (4 color buffers, 32-bit float RGBA)
-// in0: pos (xyz = position [m, TD coords], w = age [s])
-// in1: vel (xyz = velocity [m/s], w = reflection flash 0..1)
+シェーダー本体は **`td/shaders/sim_pixel.glsl`** にある（このファイルが正。手順書にはコードを複製しない）。構成は次のとおり。
 
-uniform float uTime;
-uniform float uDt;
-uniform float uFrame;
-uniform vec3  uSrc;
-uniform vec3  uMic;
-uniform vec4  uHall;     // x,y = hall center (X, Z), z = half width R, w = diagonal wall distance (R+a)/sqrt2
-uniform float uCeil;     // ceiling height [m]
-uniform vec3  uEmit;     // emission   (1k, 2k, 4k)
-uniform vec3  uMag;      // magnitude  (1k, 2k, 4k)
-uniform vec3  uCurl;     // curl       (1k, 2k, 4k)
-uniform vec3  uDir1k;    // propagation direction at TF24, TD coords, unit
-uniform vec3  uDir2k;
-uniform vec3  uDir4k;
-uniform vec4  uMotion;   // x speed [m/s], y drag [1/s], z restitution, w diffuse
-uniform vec4  uField;    // x curl amp, y curl freq [1/m], z steer radius [m], w steer
-uniform vec4  uSpawn;    // x spawn rate [1/s], y cone half-angle [deg], z source radius [m], w streak time [s]
-
-layout(location = 0) out vec4 oPos;
-layout(location = 1) out vec4 oVel;
-layout(location = 2) out vec4 oCol;
-layout(location = 3) out vec4 oStreak;
-
-// ---------- random ----------
-uint pcg(uint v) {
-    uint s = v * 747796405u + 2891336453u;
-    uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
-    return (w >> 22u) ^ w;
-}
-float rnd(uint seed) { return float(pcg(seed)) / 4294967295.0; }
-
-// ---------- octagonal hall: 8 vertical walls (outward normals in XZ) ----------
-const vec2 WALL_N[8] = vec2[8](
-    vec2( 1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0),
-    vec2( 0.70710678,  0.70710678), vec2(-0.70710678,  0.70710678),
-    vec2( 0.70710678, -0.70710678), vec2(-0.70710678, -0.70710678));
-
-// ---------- curl noise (curl of a 3-component simplex potential) ----------
-float pot(vec3 q, int k) {
-    if (k == 0) return TDSimplexNoise(q);
-    if (k == 1) return TDSimplexNoise(q + vec3(31.4, 17.7, 5.2));
-    return TDSimplexNoise(q + vec3(-11.3, 47.1, 23.9));
-}
-vec3 curlNoise(vec3 q) {
-    const float e = 0.1;
-    vec3 dx = vec3(e, 0.0, 0.0), dy = vec3(0.0, e, 0.0), dz = vec3(0.0, 0.0, e);
-    float dzdy = pot(q + dy, 2) - pot(q - dy, 2);
-    float dydz = pot(q + dz, 1) - pot(q - dz, 1);
-    float dxdz = pot(q + dz, 0) - pot(q - dz, 0);
-    float dzdx = pot(q + dx, 2) - pot(q - dx, 2);
-    float dydx = pot(q + dx, 1) - pot(q - dx, 1);
-    float dxdy = pot(q + dy, 0) - pot(q - dy, 0);
-    return vec3(dzdy - dydz, dxdz - dzdx, dydx - dxdy) / (2.0 * e);
-}
-
-void main() {
-    ivec2 px  = ivec2(gl_FragCoord.xy);
-    ivec2 res = ivec2(uTDOutputInfo.res.zw);
-    uint id = uint(px.y * res.x + px.x);
-    uint N  = uint(res.x * res.y);
-
-    // band by particle id: 25% 1k (skeleton), 50% 2k (lead), 25% 4k (accent)
-    int band = (id < N / 4u) ? 0 : ((id < (N * 3u) / 4u) ? 1 : 2);
-    vec3  dirB  = (band == 0) ? uDir1k : ((band == 1) ? uDir2k : uDir4k);
-    float life  = ((band == 0) ? 7.0 : ((band == 1) ? 5.0 : 2.5)) * mix(0.7, 1.3, rnd(id * 7u + 1u));
-    float spdK  = (band == 0) ? 0.7 : ((band == 1) ? 1.0 : 1.4);
-    float bandA = (band == 0) ? 0.35 : ((band == 1) ? 0.55 : 0.45);
-
-    vec4 P = texelFetch(sTD2DInputs[0], px, 0);
-    vec4 V = texelFetch(sTD2DInputs[1], px, 0);
-    vec3 p = P.xyz;
-    vec3 v = V.xyz;
-    float age   = P.w;
-    float flash = V.w;
-    uint seed = pcg(id ^ pcg(uint(uFrame) + 0x9e3779b9u));
-
-    bool alive = age < life;
-
-    // ---------- spawn: dead particles respawn with probability ∝ emission ----------
-    if (!alive) {
-        float pSpawn = clamp(uEmit[band] * uSpawn.x * uDt, 0.0, 1.0);
-        if (rnd(seed) < pSpawn) {
-            vec3 axis = normalize(uMic - uSrc);
-            vec3 t1 = normalize(abs(axis.y) < 0.99 ? cross(axis, vec3(0.0, 1.0, 0.0)) : cross(axis, vec3(1.0, 0.0, 0.0)));
-            vec3 t2 = cross(axis, t1);
-            float ct = mix(1.0, cos(radians(uSpawn.y)), rnd(seed + 11u));
-            float st = sqrt(max(0.0, 1.0 - ct * ct));
-            float ph = 6.2831853 * rnd(seed + 23u);
-            vec3 d = normalize(axis * ct + (t1 * cos(ph) + t2 * sin(ph)) * st);
-            vec3 j = vec3(rnd(seed + 31u), rnd(seed + 37u), rnd(seed + 41u)) * 2.0 - 1.0;
-            p = uSrc + j * uSpawn.z;
-            v = d * uMotion.x * spdK * (0.6 + 0.8 * uMag[band]);
-            age = 0.0;
-            flash = 0.0;
-            alive = true;
-        }
-    }
-
-    float hit = 0.0;
-    if (alive) {
-        // curl noise: reverb swirl scales with curl_strength
-        vec3 c = curlNoise(p * uField.y + vec3(0.0, 0.0, uTime * 0.15));
-        v += c * uField.x * (0.15 + uCurl[band]) * uDt;
-
-        // steer toward the measured propagation direction near TF24
-        float dm = length(p - uMic);
-        float w = 1.0 - smoothstep(0.0, uField.z, dm);
-        w = w * w * uField.w;
-        float sp = length(v);
-        if (sp > 1e-5 && w > 0.0) {
-            float k = clamp(w * uDt * 8.0, 0.0, 1.0);
-            v = normalize(mix(v / sp, dirB, k)) * sp;
-        }
-
-        // drag + integrate
-        v *= exp(-uMotion.y * uDt);
-        p += v * uDt;
-
-        // specular reflection on the octagonal walls, floor and ceiling (+ diffuse scatter)
-        vec3 nrm = vec3(0.0);   // accumulated inward normal
-        for (int i = 0; i < 8; i++) {
-            float dist = (i < 4) ? uHall.z : uHall.w;
-            float s = dot(p.xz - uHall.xy, WALL_N[i]) - dist;
-            if (s > 0.0) {
-                vec3 n3 = vec3(WALL_N[i].x, 0.0, WALL_N[i].y);
-                p -= 2.0 * s * n3;                                     // mirror back inside
-                float vn = dot(v, n3);
-                if (vn > 0.0) v -= (1.0 + uMotion.z) * vn * n3;        // v_n -> -restitution * v_n
-                nrm -= n3;
-                hit = 1.0;
-            }
-        }
-        if (p.y < 0.0)   { p.y = -p.y;               v.y =  abs(v.y) * uMotion.z; nrm.y += 1.0; hit = 1.0; }
-        if (p.y > uCeil) { p.y = 2.0 * uCeil - p.y;  v.y = -abs(v.y) * uMotion.z; nrm.y -= 1.0; hit = 1.0; }
-        if (hit > 0.0) {
-            float s = length(v);
-            vec3 r = normalize(vec3(rnd(seed + 53u), rnd(seed + 59u), rnd(seed + 61u)) * 2.0 - 1.0 + 1e-4);
-            v = normalize(mix(v / max(s, 1e-5), r, uMotion.w * 0.5)) * s;
-            vec3 n = normalize(nrm);
-            if (dot(v, n) < 0.0) v = reflect(v, n);   // never scatter back into the wall
-            flash = 1.0;
-        }
-        flash *= exp(-uDt / 0.35);
-        age += uDt;
-    }
-
-    // ---------- appearance ----------
-    float sp = length(v);
-    float a = 0.0;
-    if (alive) {
-        float x = clamp(age / life, 0.0, 1.0);
-        float fade = smoothstep(0.0, 0.08, x) * (1.0 - smoothstep(0.55, 1.0, x));
-        float near = smoothstep(0.3, 1.5, length(p - uSrc));     // keep the source from blowing out
-        float spdA = clamp(sp / (uMotion.x * 0.8), 0.0, 1.0);     // slow = faint
-        a = near * fade * (bandA * (0.15 + 0.85 * spdA) + 0.5 * flash);
-    }
-
-    oPos    = TDOutputSwizzle(vec4(p, age));
-    oVel    = TDOutputSwizzle(vec4(v, flash));
-    oCol    = TDOutputSwizzle(vec4(vec3(1.0), clamp(a, 0.0, 1.0)));
-    oStreak = TDOutputSwizzle(vec4(sp > 1e-5 ? v / sp : vec3(0.0, 0.0, 1.0), alive ? sp * uSpawn.w : 0.0));
-}
-```
+| ブロック | 内容 |
+|---|---|
+| 状態の読み出し | `texelFetch(sTD2DInputs[0/1], px, 0)` で前フレームの位置・速度を読む。粒子 ID = 画素番号。ID で帯域を割り当てる（1k 25% / 2k 50% / 4k 25%） |
+| 発生 | 死んだ粒子（`pos.w = 0`）を確率 `emission × Spawnrate × dt` で音源から放射コーン内に再発生 |
+| 運動 | カールノイズ（`TDSimplexNoise` のポテンシャルの回転）、TF24 近傍での実測方向への誘導、抵抗、積分 |
+| 反射 | 八角形の 8 枚の壁（`uHall`）・床（Y=0）・天井（`uCeil`）で鏡面反射＋拡散、反射フラッシュ |
+| 出力 | `fragColor[0]` 位置（w = 1 + 年齢）、`[1]` 速度（w = フラッシュ）、`[2]` 色（a = アルファ）、`[3]` 筋（xyz = 方向, w = 長さ） |
 
 ポイント:
 
@@ -412,122 +322,67 @@ void main() {
 ### 5-1. ネットワーク
 
 ```
-[Geometry COMP: geo_room]     Script SOP（八角柱の稜線） + Wireframe MAT
-[Geometry COMP: geo_floor]    Script SOP（八角形に収めた 1 m グリッド）+ Wireframe MAT（薄く）
-[Geometry COMP: geo_markers]  音源・TF24・直接音/床反射の経路 + Wireframe / Constant MAT
-[Geometry COMP: geo_points]   Sphere SOP（極小）を sel_pos でインスタンス + Constant MAT（加算）
-[Geometry COMP: geo_streaks]  Line SOP を sel_pos / sel_streak でインスタンス + Constant MAT（加算）
+[Geometry COMP: geo_room]     Script SOP（hall_sop.py: 八角柱の稜線）        + Constant MAT（線, α 0.35）
+[Geometry COMP: geo_floor]    Script SOP（floor_grid_sop.py: 1 m グリッド）   + Constant MAT（線, α 0.08）
+[Geometry COMP: geo_markers]  Script SOP（markers_sop.py: 音源・TF24・針）    + Constant MAT（線, α 0.7）
+[Geometry COMP: geo_paths]    Script SOP（markers_sop.py: 直接音・床反射経路）+ Constant MAT（線, α 0.15）
+[Geometry COMP: geo_points]   Sphere SOP（半径 0.008）を sel_pos でインスタンス + GLSL MAT（points_vertex / particle_pixel）
+[Geometry COMP: geo_streaks]  Line SOP（0,0,0 → 0,0,−1）を sel_pos でインスタンス + GLSL MAT（streaks_vertex / particle_pixel）
 [Camera COMP: cam] + [Null COMP: target]
                     ▼
 [Render TOP: render]  1920×1080, Antialias 8x, Pixel Format 16-bit float, 背景 黒(α=1)
 ```
 
-### 5-2. 部屋（建築ワイヤーフレーム）
+### 5-2. ホール（建築ワイヤーフレーム）
 
-八角形は標準の SOP では作りにくいので、`Script SOP` で `scene` の値から稜線を生成する。
-寸法を変えるとホールの形・グリッド・シェーダーの反射面がすべて連動する。
+八角形は標準の SOP では作りにくいので、`Script SOP` で `scene` の値から線を生成する（`td/scripts/hall_sop.py`, `floor_grid_sop.py`）。
+すべて **開いたポリライン** で出力するので、面ではなく線として描かれる（Constant MAT で十分）。
+寸法を変えるとホールの形・床グリッド・シェーダーの反射面がすべて連動する。
 
-**geo_room / hall_sop**（Script SOP。Callbacks DAT に以下を書く）:
-
-```python
-# hall_sop_callbacks — octagonal hall wireframe (floor + ceiling outlines + 8 vertical edges)
-def octagon(sc):
-    cx, cz = sc.par.Hallcx.eval(), sc.par.Hallcz.eval()
-    R, a = sc.par.Hallr.eval(), sc.par.Halla.eval()
-    uv = [(-a, -R), (a, -R), (R, -a), (R, a), (a, R), (-a, R), (-R, a), (-R, -a)]
-    return [(cx + u, cz + w) for u, w in uv]
-
-def line(scriptOp, pts, closed):
-    poly = scriptOp.appendPoly(len(pts), closed=closed, addPoints=True)
-    for i, p in enumerate(pts):
-        poly[i].point.P = p
-
-def onCook(scriptOp):
-    scriptOp.clear()
-    sc = op('/project1/scene')
-    H = sc.par.Ceiling.eval()
-    ring = octagon(sc)
-    line(scriptOp, [(x, 0.0, z) for x, z in ring], True)   # floor outline
-    line(scriptOp, [(x, H, z) for x, z in ring], True)     # ceiling outline
-    for x, z in ring:                                       # vertical edges
-        line(scriptOp, [(x, 0.0, z), (x, H, z)], False)
-    return
-```
-
-`Wireframe MAT`: Color `(1, 1, 1)`、Alpha `0.35`、線幅 `1`、Blending On。
-
-**geo_floor / floor_grid_sop**（Script SOP）: 1 m 間隔の格子を八角形の内側だけに引く。
-ホール中心からの局所座標 `(u, w)` で、八角形の内側は `|u| ≤ R`, `|w| ≤ R`, `|u| + |w| ≤ R + a`。
-
-```python
-# floor_grid_sop_callbacks — 1 m grid clipped to the octagon
-def onCook(scriptOp):
-    scriptOp.clear()
-    sc = op('/project1/scene')
-    cx, cz = sc.par.Hallcx.eval(), sc.par.Hallcz.eval()
-    R, a = sc.par.Hallr.eval(), sc.par.Halla.eval()
-    g = -int(R)
-    while g <= int(R):
-        half = min(R, R + a - abs(g))
-        for p0, p1 in (((cx + g, 0, cz - half), (cx + g, 0, cz + half)),
-                       ((cx - half, 0, cz + g), (cx + half, 0, cz + g))):
-            poly = scriptOp.appendPoly(2, closed=False, addPoints=True)
-            poly[0].point.P = p0
-            poly[1].point.P = p1
-        g += 1
-    return
-```
-
-→ `Wireframe MAT` Alpha `0.08`。床反射の「床」が読める最小限の濃さにする。
-（`scene` の値を変えたら Script SOP を再クックさせる。自動にしたい場合は Script SOP の Setup で `scene` のパラメータを参照させる。）
+床グリッドは、ホール中心からの局所座標 `(u, w)` で八角形の内側（`|u| ≤ R`, `|w| ≤ R`, `|u| + |w| ≤ R + a`）だけに 1 m 間隔で引く。
 
 ### 5-3. マーカー（音源・TF24・経路）
 
-| 要素 | 構成 | 値 |
-|---|---|---|
-| 音源 | `Sphere SOP` 半径 `0.12`、Rows 6 / Cols 8、Wireframe MAT α `0.8` | Translate = `Src`、Uniform Scale = `1 + 1.5 * op('CTRL')['emit2k']`（拍で脈動） |
-| TF24 | `Sphere SOP` 半径 `0.10`、**Rows 5 / Cols 8**（緯度 ±45°・0° の3リング × 8 方位 ≒ 実機の 24ch 配置） | Translate = `Mic` |
-| 実測ベクトル | `Line SOP`: Point 1 = `Mic`、Point 2 = `Mic + 1.2 × dir2k` | Constant MAT α `0.9`。今この瞬間の伝搬方向を示す針 |
-| 直接音の経路 | `Line SOP`: `Src` → `Mic` | α `0.15` |
-| 床反射の経路 | `Add SOP` で3点の開いたポリライン `Src` → `Q` → `Mic` | α `0.15` |
+`td/scripts/markers_sop.py` を2つの Script SOP で共有し、SOP 名で描く内容を切り替える。
+
+| 要素 | 描き方 |
+|---|---|
+| 音源 | 直交する3つのリング（半径 0.25 m × `1 + 1.5 × emission_2k`、拍で脈動） |
+| TF24 | 仰角 −45° / 0° / +45° の3リング＋2本の子午線（実機の 3 段 × 8 方位の配置を表す） |
+| 実測ベクトル | TF24 から `dir2k` 方向へ 1.2 m の針（今この瞬間の伝搬方向） |
+| 直接音の経路（geo_paths） | `Src` → `Mic` |
+| 床反射の経路（geo_paths） | `Src` → `Q` → `Mic` |
 
 床反射点 `Q` は、音源を床で鏡映した点 `S' = (Sx, −Sy, Sz)` と `Mic` を結ぶ線が Y=0 と交わる点:
 
 ```
 t = Sy / (Sy + My)
-Q = S' + (Mic − S') × t        → Q = (Sx + (Mx − Sx)·t, 0, Sz + (Mz − Sz)·t)
+Q = (Sx + (Mx − Sx)·t, 0, Sz + (Mz − Sz)·t)
 ```
 
-現在の値（音源・TF24 とも高さ 1.2 m）では `t = 0.5`、`Q = (0, 0, −4.0)`（音源と TF24 のちょうど中間の床）。
-音源の高さが分かれば `Q` は自動で移動する（Add SOP の点を上式の Python 式で書いておく）。
+現在の値（音源・TF24 とも高さ 1.2 m）では `t = 0.5`、`Q = (0, 0, −4.0)`（音源と TF24 のちょうど中間の床）。音源の高さを変えると自動で移動する。
 
-### 5-4. 粒子（点）
+### 5-4. 粒子（点）— GLSL MAT
 
-**geo_points**:
-
-| ページ / ラベル | 値 |
+| 項目 | 値 |
 |---|---|
-| SOP | `Sphere SOP` 半径 `1`、Rows `3` / Cols `4`（極小なので低ポリで十分） |
-| Instance / Instancing | On |
-| Instance OP | `sel_pos`、Translate X / Y / Z = `r` / `g` / `b` |
-| Uniform Scale（Xform ページ） | `0.008`（直径 1.6 cm ≒ 全景カメラ（約 29 m）で約1ピクセル） |
-| Instance Color（Instance 2 ページ） | Color OP = `sel_col`、R / G / B / A = `r` / `g` / `b` / `a` |
-| Material | `Constant MAT`: Color `(1, 1, 1)`、**Blending On**（Source Color = `Source Alpha`、Destination Color = `One`）、**Depth Test Off**、**Write Depth Off** |
+| SOP | `Sphere SOP` 半径 **0.008**、Rows 3 / Cols 4。**大きさは SOP の半径で決める**（Geometry COMP の Scale はインスタンス位置まで縮めてしまうため使わない） |
+| Instancing | On、Instance OP = `sel_pos`、Translate X / Y / Z = `r` / `g` / `b`（1 画素 = 1 粒子） |
+| Material | GLSL MAT `mat_points`: Vertex = `points_vertex`、Pixel = `particle_pixel`、Sampler `sCol` = `sel_col` |
+| 合成 | Blending On、Source = `One`、Destination = `One`（シェーダーが α を掛けた色を出す加算合成）、Depth Test Off、Write Depth Off |
 
-### 5-5. 風の筋（ストリームライン）
+頂点シェーダーは `TDInstanceID()` から粒子の画素を求め、`sel_col` のアルファを読む。死んだ粒子（α = 0）はクリップ範囲外に飛ばして描かない。
 
-**geo_streaks**: 各粒子の後ろに、速度に比例した長さの細い線を描く。
+### 5-5. 風の筋（ストリームライン）— GLSL MAT
 
-| ページ / ラベル | 値 |
+| 項目 | 値 |
 |---|---|
-| SOP | `Line SOP` Point 1 = `(0, 0, 0)`、Point 2 = `(0, 0, -1)`、Divisions `1` |
-| Instance OP | `sel_pos`（Translate = `r g b`） |
-| Rotate To（Instance ページ） | Rotate To OP = `sel_streak`、X / Y / Z = `r` / `g` / `b`（**+Z 軸を速度方向へ向ける**） |
-| Scale Z | `sel_streak` の `a`（= 速度 × `Streak` 秒。6.5 m/s で 26 cm） |
-| Instance Color | `sel_col` の `r g b a` |
-| Material | `Constant MAT`（geo_points と同じ加算設定）。線幅を変えたい場合は `Line MAT` |
+| SOP | `Line SOP` Point A = `(0, 0, 0)`（頭）、Point B = `(0, 0, −1)`（尾） |
+| Instancing | geo_points と同じ（`sel_pos` の `r g b`） |
+| Material | GLSL MAT `mat_streaks`: Vertex = `streaks_vertex`、Pixel = `particle_pixel`、Sampler `sCol` = `sel_col`、`sStreak` = `sel_streak` |
 
-`Line SOP` の Point 2 を **−Z** にしているのは、Rotate To で +Z を進行方向に向けたとき、線が粒子の **後方** に伸びるようにするため。
+頂点シェーダーが、粒子の位置から **速度の逆方向** に `速度 × Streak 秒`（6.5 m/s で 26 cm）だけ尾を伸ばし、
+尾に向かってアルファを 0 まで下げる。インスタンスの Rotate / Scale は使わない（パラメータ名の版差を避けるため）。
 
 ### 5-6. カメラ（Camera COMP）
 
@@ -540,6 +395,8 @@ Q = S' + (Mic − S') × t        → Q = (Sx + (Mx − Sx)·t, 0, Sz + (Mz − 
 | C. 平面（真上） | **壁反射**: 八角形の各壁 | `(0.5, 40, 0)` | `(-90, 0, 0)`（画面上 = 前方） | `40` |
 
 断面カメラ B はホールの外（X = 30）から見るので、手前の壁の稜線が重なる。気になる場合は `Near` を `20` 程度にして手前半分を切る（断面図のように見える）。
+
+構築スクリプトでは `scene` の `Camera` メニュー（Overview / Section / Plan = A / B / C）で切り替わる（Translate と FOV が式で連動）。
 
 Near / Far = `0.1` / `100`。カメラワークは `Switch CHOP` などでプリセット間を補間するとよい。
 ゆっくり回り込むなら Rotate Y = `50.4 + 8 * sin(absTime.seconds * 0.05)`。
@@ -575,9 +432,9 @@ Near / Far = `0.1` / `100`。カメラワークは `Switch CHOP` などでプリ
 
 | 症状 | 調整 |
 |---|---|
-| まだ塊っぽい・白い | `Spawnrate` を下げる（3 → 1.5）、シェーダーの `bandA` を下げる、点の Uniform Scale を `0.004` に |
+| まだ塊っぽい・白い | `Spawnrate` を下げる（3 → 1.5）、シェーダーの `bandA` を下げる、点の大きさ（`geo_points` 内 Sphere SOP の半径）を `0.004` に |
 | 粒子が少なく寂しい | `Spawnrate` を上げる（〜6）、または GLSL の解像度を 1024 × 256 に |
-| 床反射が見えにくい | カメラ B に切り替える（Near で手前を切る）、`Restitution` を上げる（0.75 → 0.9） |
+| 床反射が見えにくい | `scene` の `Camera` を Section（カメラ B）に切り替える（Near で手前を切る）、`Restitution` を上げる（0.75 → 0.9） |
 | 壁まで届かない | `Speed` を上げる（6.5 → 8）/ `Drag` を下げる（0.1 → 0.05）/ 寿命（シェーダー内 `life`）を延ばす / `Cone` を広げる（65 → 80°） |
 | 壁に届くが反射が分からない | `Diffuse` を下げる（0.35 → 0.15、鏡面寄り）、`flash` の係数（シェーダー末尾の `0.5 * flash`）を上げる |
 | 流体感が弱い | `Curlamp` を上げる（2.5 → 4）、`Curlfreq` を下げる（大きな渦）／上げる（細かい渦） |
@@ -606,7 +463,8 @@ Near / Far = `0.1` / `100`。カメラワークは `Switch CHOP` などでプリ
 
 - [ ] タイムライン 60 fps / End = CSV 行数 / Real Time On、`CSV['frame'] == me.time.frame - 1`
 - [ ] `scene` の天井高 `Ceiling` と音源の高さ `Srcy` を実測値に更新（現在は仮の 8.0 m / 1.2 m）
-- [ ] GLSL TOP: 32-bit float、Color Buffers = 4、`pos_init` の Alpha = 1000
-- [ ] 点・筋の Constant MAT が加算（Src Alpha / One）・Depth Test Off
+- [ ] 構築レポートの issue が 0 件（残っていれば該当箇所を手で補う）
+- [ ] GLSL TOP: 32-bit float、Color Buffers = 4、`pos_init` / `vel_init` はすべて 0
+- [ ] 点・筋の GLSL MAT が加算（One / One）・Depth Test Off
 - [ ] 残像は Composite **Maximum** ＋ Level 減衰（加算にしない）
 - [ ] 断面カメラで「音源 → 床 → TF24」、平面カメラで「壁での反射」が見える

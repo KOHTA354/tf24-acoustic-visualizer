@@ -1,0 +1,653 @@
+"""TF24 TouchDesigner network builder.
+
+Builds the whole network described in docs/touchdesigner_setup.md inside ``/project1/tf24``:
+scene parameters, timeline-locked audio + CSV sync, GPU particle simulation (GLSL TOP feedback),
+octagonal hall wireframe, markers, point / streak rendering, non-saturating trails and cameras.
+
+Usage (shortest path)
+    1. Start TouchDesigner, File > Save As...  ->  <repo>/td/tf24_viewer.toe
+    2. In /project1 create a Text DAT, set its File parameter to ``build_network.py``
+       (or paste this file into it) and choose "Run Script" (Ctrl/Cmd + R).
+    3. Read the report printed to the Textport (Alt + T).
+
+Re-running is safe: ``/project1/tf24`` is destroyed and rebuilt from scratch.
+Every shader / callback lives in ``td/shaders`` and ``td/scripts`` and is linked with
+File + Sync to File, so edits on disk show up in TouchDesigner immediately.
+
+Parameter / operator names differ slightly between TouchDesigner builds, so every setter tries a
+list of candidates and records what it could not set in the report instead of aborting.
+"""
+
+import os
+
+try:  # only available inside TouchDesigner
+    import td
+except ImportError:  # imported by tests / linters
+    td = None
+
+# --------------------------------------------------------------------------------------------------
+# configuration (pure data: also checked by tests/test_td_assets.py)
+# --------------------------------------------------------------------------------------------------
+
+PARENT_PATH = "/project1"
+ROOT_NAME = "tf24"
+DEFAULT_TRACK = "test_track"
+FPS = 60
+SIM_RESOLUTION = (512, 256)  # 131,072 particles
+
+SCRIPT_FILES = {
+    "hall_sop_py": "scripts/hall_sop.py",
+    "floor_grid_sop_py": "scripts/floor_grid_sop.py",
+    "markers_sop_py": "scripts/markers_sop.py",
+    "timeline_sync": "scripts/timeline_sync.py",
+    "scene_parexec": "scripts/scene_parexec.py",
+}
+SHADER_FILES = {
+    "sim_pixel": "shaders/sim_pixel.glsl",
+    "points_vertex": "shaders/points_vertex.glsl",
+    "streaks_vertex": "shaders/streaks_vertex.glsl",
+    "particle_pixel": "shaders/particle_pixel.glsl",
+}
+
+# (page, kind, name, label, default). kind: float | int | str | xyz | pulse | menu
+SCENE_PARS = [
+    ("Track", "str", "Trackname", "Track Name", DEFAULT_TRACK),
+    ("Track", "int", "Avoffset", "A/V Offset (frames)", 0),
+    ("Track", "pulse", "Applytimeline", "Apply Timeline", None),
+    ("Hall", "float", "Hallcx", "Hall Center X", 0.5),
+    ("Hall", "float", "Hallcz", "Hall Center Z", 0.0),
+    ("Hall", "float", "Hallr", "Hall Half Width R", 11.5),
+    ("Hall", "float", "Halla", "Straight Edge Half Length a", 2.59),
+    ("Hall", "float", "Ceiling", "Ceiling Height", 8.0),
+    ("Hall", "xyz", "Src", "Source", (0.0, 1.2, -8.0)),
+    ("Hall", "xyz", "Mic", "TF24", (0.0, 1.2, 0.0)),
+    ("Motion", "float", "Speed", "Speed (m/s)", 6.5),
+    ("Motion", "float", "Drag", "Drag (1/s)", 0.1),
+    ("Motion", "float", "Restitution", "Restitution", 0.75),
+    ("Motion", "float", "Diffuse", "Diffuse", 0.35),
+    ("Field", "float", "Curlamp", "Curl Amplitude", 2.5),
+    ("Field", "float", "Curlfreq", "Curl Frequency (1/m)", 0.35),
+    ("Field", "float", "Steerradius", "Steer Radius (m)", 1.2),
+    ("Field", "float", "Steer", "Steer Strength", 1.0),
+    ("Spawn", "float", "Spawnrate", "Spawn Rate (1/s)", 3.0),
+    ("Spawn", "float", "Cone", "Cone Half-Angle (deg)", 65.0),
+    ("Spawn", "float", "Srcradius", "Source Radius (m)", 0.15),
+    ("Spawn", "float", "Streak", "Streak Time (s)", 0.04),
+    ("Spawn", "pulse", "Resetsim", "Reset Simulation", None),
+    ("Look", "menu", "Camera", "Camera", ("overview", "section", "plan")),
+]
+
+S = "op('scene').par."
+SIM_UNIFORMS = [
+    ("uDt", [f"1/{FPS}"]),
+    ("uFrame", ["absTime.frame"]),
+    ("uTime", ["absTime.seconds"]),
+    ("uSrc", [S + "Srcx", S + "Srcy", S + "Srcz"]),
+    ("uMic", [S + "Micx", S + "Micy", S + "Micz"]),
+    ("uHall", [S + "Hallcx", S + "Hallcz", S + "Hallr", "(" + S + "Hallr + " + S + "Halla) / 2**0.5"]),
+    ("uCeil", [S + "Ceiling"]),
+    ("uEmit", ["float(op('CTRL')['emit1k'])", "float(op('CTRL')['emit2k'])", "float(op('CTRL')['emit4k'])"]),
+    ("uMag", ["float(op('CTRL')['mag1k'])", "float(op('CTRL')['mag2k'])", "float(op('CTRL')['mag4k'])"]),
+    ("uCurl", ["float(op('CTRL')['curl1k'])", "float(op('CTRL')['curl2k'])", "float(op('CTRL')['curl4k'])"]),
+]
+for _b in ("1k", "2k", "4k"):
+    SIM_UNIFORMS.append(
+        ("uDir" + _b, [f"float(op('CTRL')['dir{_b}_{c}'])" for c in "xyz"]),
+    )
+SIM_UNIFORMS += [
+    ("uMotion", [S + "Speed", S + "Drag", S + "Restitution", S + "Diffuse"]),
+    ("uField", [S + "Curlamp", S + "Curlfreq", S + "Steerradius", S + "Steer"]),
+    ("uSpawn", [S + "Spawnrate", S + "Cone", S + "Srcradius", S + "Streak"]),
+]
+
+# CTRL channels: TF24 [x_front, y_right, z_up] -> TD [X right, Y up, Z back] = (y, z, -x). No sign flip otherwise.
+CTRL_CHANNELS = []
+for _b in ("1k", "2k", "4k"):
+    CTRL_CHANNELS += [
+        (f"dir{_b}_x", f"float(op('CSV')['dir_y_{_b}'])"),
+        (f"dir{_b}_y", f"float(op('CSV')['dir_z_{_b}'])"),
+        (f"dir{_b}_z", f"-float(op('CSV')['dir_x_{_b}'])"),
+        (f"emit{_b}", f"float(op('CSV')['emission_{_b}'])"),
+        (f"mag{_b}", f"float(op('CSV')['magnitude_visual_{_b}'])"),
+        (f"curl{_b}", f"float(op('CSV')['curl_strength_{_b}'])"),
+    ]
+
+# camera presets: (translate, rotate) for overview / section / plan; look-at target = hall centre
+CAMERA_PRESETS = {
+    "overview": ((20.0, 14.0, 18.0), (-20.6, 47.3, 0.0)),
+    "section": ((30.0, 4.0, -2.0), (0.0, 90.0, 0.0)),
+    "plan": ((0.5, 40.0, 0.0), (-90.0, 0.0, 0.0)),
+}
+
+GRID_X, GRID_Y = 180, 150
+
+
+# --------------------------------------------------------------------------------------------------
+# builder
+# --------------------------------------------------------------------------------------------------
+
+
+def _find_td_dir():
+    """Directory that holds shaders/ and scripts/ (normally the folder of the saved .toe)."""
+    cands = [globals().get("TF24_TD_DIR"), os.environ.get("TF24_TD_DIR")]
+    folder = td.project.folder
+    cands += [folder, os.path.join(folder, "td")]
+    for c in cands:
+        if c and os.path.isfile(os.path.join(c, SHADER_FILES["sim_pixel"])):
+            return os.path.abspath(c)
+    return None
+
+
+class Builder:
+    def __init__(self, td_dir):
+        self.td_dir = td_dir
+        self.repo_dir = os.path.dirname(td_dir)
+        folder = os.path.abspath(td.project.folder)
+        self.relative = os.path.normcase(folder) == os.path.normcase(td_dir)
+        self.issues = []
+        self.created = []
+
+    # ---------- paths ----------
+    def td_path(self, rel):
+        return rel if self.relative else os.path.join(self.td_dir, rel)
+
+    def media_prefix(self):
+        return ".." if self.relative else self.repo_dir
+
+    # ---------- report ----------
+    def issue(self, where, msg):
+        self.issues.append((where, msg))
+
+    # ---------- operators ----------
+    def optype(self, *names):
+        for n in names:
+            t = getattr(td, n, None)
+            if t is not None:
+                return t
+        return None
+
+    def create(self, parent, types, name, col, row):
+        if isinstance(types, str):
+            types = (types,)
+        t = self.optype(*types)
+        if t is None:
+            self.issue(parent.path + "/" + name, f"operator type not found: {types}")
+            return None
+        o = parent.create(t, name)
+        o.nodeX = int(col * GRID_X)
+        o.nodeY = int(-row * GRID_Y)
+        self.created.append(o)
+        return o
+
+    def connect(self, src, dst, index=0):
+        if src is None or dst is None:
+            return
+        try:
+            dst.inputConnectors[index].connect(src)
+        except Exception as e:
+            self.issue(dst.path, f"connect input {index} <- {src.name}: {e}")
+
+    # ---------- parameters ----------
+    def _par(self, o, names):
+        if isinstance(names, str):
+            names = (names,)
+        for n in names:
+            p = getattr(o.par, n, None)
+            if p is not None:
+                return p
+        return None
+
+    def set(self, o, names, value=None, expr=None, menu=None, required=True):
+        if o is None:
+            return None
+        p = self._par(o, names)
+        if p is None:
+            if required:
+                self.issue(o.path, f"parameter not found: {names}")
+            return None
+        try:
+            if menu is not None:
+                self._set_menu(p, menu)
+            elif expr is not None:
+                p.expr = expr
+                p.mode = td.ParMode.EXPRESSION
+            else:
+                p.val = value
+        except Exception as e:
+            self.issue(o.path, f"{p.name} = {menu or expr or value!r}: {e}")
+        return p
+
+    def _set_menu(self, p, wants):
+        if isinstance(wants, str):
+            wants = (wants,)
+        names, labels = list(p.menuNames), list(p.menuLabels)
+        for w in wants:
+            wl = w.lower()
+            for n, lab in zip(names, labels, strict=True):
+                if wl in (n.lower(), lab.lower()):
+                    p.val = n
+                    return
+        for w in wants:
+            wl = w.lower()
+            for n, lab in zip(names, labels, strict=True):
+                if wl in lab.lower() or wl in n.lower():
+                    p.val = n
+                    return
+        raise ValueError(f"menu value {wants} not in {labels}")
+
+    def seq_blocks(self, o, seqnames, n):
+        seq = getattr(o, "seq", None)
+        for s in seqnames:
+            block = getattr(seq, s, None) if seq is not None else None
+            if block is not None:
+                block.numBlocks = n
+                return True
+        return False
+
+    # ---------- external files ----------
+    def link_file(self, dat, rel):
+        """Load a DAT from an external file and keep it in sync (File + Sync to File)."""
+        if dat is None:
+            return
+        self.set(dat, "file", self.td_path(rel))
+        p = self._par(dat, "syncfile")
+        if p is not None:
+            p.val = True
+        else:
+            self.issue(dat.path, "no Sync to File parameter; text loaded once")
+        try:
+            if not dat.text.strip():
+                with open(os.path.join(self.td_dir, rel), encoding="utf-8") as f:
+                    dat.text = f.read()
+        except Exception as e:
+            self.issue(dat.path, f"could not read {rel}: {e}")
+
+
+def _snapshot(td_dir):
+    data = {}
+    for rel in list(SCRIPT_FILES.values()) + list(SHADER_FILES.values()):
+        with open(os.path.join(td_dir, rel), encoding="utf-8") as f:
+            data[rel] = f.read()
+    return data
+
+
+def _restore_if_changed(td_dir, snap, b):
+    """Guard: Sync to File must never overwrite the repository files with DAT contents."""
+    for rel, text in snap.items():
+        path = os.path.join(td_dir, rel)
+        with open(path, encoding="utf-8") as f:
+            now = f.read()
+        if now != text:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            b.issue(path, "file was modified during the build and has been restored")
+
+
+# --------------------------------------------------------------------------------------------------
+# network sections
+# --------------------------------------------------------------------------------------------------
+
+
+def build_scene(b, root):
+    scene = b.create(root, "baseCOMP", "scene", 0, 0)
+    pages = {}
+    for page, kind, name, label, default in SCENE_PARS:
+        pg = pages.get(page) or scene.appendCustomPage(page)
+        pages[page] = pg
+        if kind == "float":
+            p = pg.appendFloat(name, label=label)[0]
+            p.default = default
+            p.val = default
+        elif kind == "int":
+            p = pg.appendInt(name, label=label)[0]
+            p.default = default
+            p.val = default
+        elif kind == "str":
+            p = pg.appendStr(name, label=label)[0]
+            p.default = default
+            p.val = default
+        elif kind == "xyz":
+            grp = pg.appendXYZ(name, label=label)
+            for p, v in zip(grp, default, strict=True):
+                p.default = v
+                p.val = v
+        elif kind == "pulse":
+            pg.appendPulse(name, label=label)
+        elif kind == "menu":
+            p = pg.appendMenu(name, label=label)[0]
+            p.menuNames = list(default)
+            p.menuLabels = [d.capitalize() for d in default]
+            p.default = default[0]
+            p.val = default[0]
+    return scene
+
+
+def build_text_dats(b, root):
+    dats = {}
+    rows = list(SCRIPT_FILES.items()) + list(SHADER_FILES.items())
+    for i, (name, rel) in enumerate(rows):
+        dtype = ("parameterexecuteDAT", "parexecDAT") if name == "scene_parexec" else ("textDAT",)
+        d = b.create(root, dtype, name, i % 3, 1.2 + i // 3 * 0.8)
+        b.link_file(d, rel)
+        dats[name] = d
+    pe = dats.get("scene_parexec")
+    if pe is not None:
+        b.set(pe, "op", root.op("scene").path)
+        b.set(pe, "pars", "*")
+        b.set(pe, ("valuechange",), True, required=False)
+        b.set(pe, ("onpulse",), True, required=False)
+        b.set(pe, ("active",), True, required=False)
+    return dats
+
+
+def build_sync(b, root):
+    pre = b.media_prefix()
+    col0, row0 = 4, 0
+    table = b.create(root, "tableDAT", "csv_table", col0, row0)
+    b.set(table, "file", expr=f"'{pre}/output/td_timeline/' + op('scene').par.Trackname.eval() + '_td_{FPS}fps.csv'")
+    b.set(table, "syncfile", True, required=False)  # auto-reload when the pipeline rewrites the CSV
+
+    d2c = b.create(root, ("dattoCHOP",), "csv_chop", col0 + 1, row0)
+    b.set(d2c, "dat", table.path if table else "")
+    b.set(d2c, "output", menu=("Channel per Column", "percolumn", "column"))
+    b.set(d2c, "firstrow", menu=("Names",))
+    b.set(d2c, "firstcolumn", menu=("Values",))
+
+    idx = b.create(root, "constantCHOP", "frame_index", col0 + 1, row0 + 1)
+    b.seq_blocks(idx, ("const",), 1)
+    b.set(idx, ("const0name", "name0"), "index")
+    b.set(idx, ("const0value", "value0"), expr="me.time.frame - 1 + op('scene').par.Avoffset")
+
+    look = b.create(root, "lookupCHOP", "csv_lookup", col0 + 2, row0)
+    b.connect(idx, look, 0)
+    b.connect(d2c, look, 1)
+    b.set(look, ("indexrange1", "indexrangestart"), 0)
+    b.set(look, ("indexrange2", "indexrangeend"), expr="op('csv_chop').numSamples - 1")
+    csv = b.create(root, "nullCHOP", "CSV", col0 + 3, row0)
+    b.connect(look, csv)
+
+    ctrl = b.create(root, "constantCHOP", "ctrl", col0 + 4, row0)
+    b.seq_blocks(ctrl, ("const",), len(CTRL_CHANNELS))
+    for i, (name, expr) in enumerate(CTRL_CHANNELS):
+        b.set(ctrl, (f"const{i}name", f"name{i}"), name)
+        b.set(ctrl, (f"const{i}value", f"value{i}"), expr=expr)
+    ctrl_null = b.create(root, "nullCHOP", "CTRL", col0 + 5, row0)
+    b.connect(ctrl, ctrl_null)
+
+    audio = b.create(root, "audiofileinCHOP", "audio_in", col0, row0 + 2)
+    b.set(audio, "file", expr=f"'{pre}/data/processed/' + op('scene').par.Trackname.eval() + '_stereo.wav'")
+    b.set(audio, "playmode", menu=("Locked to Timeline", "locked"))
+    out = b.create(root, ("audiodevoutCHOP", "audiodeviceoutCHOP"), "audio_out", col0 + 1, row0 + 2)
+    b.connect(audio, out)
+    b.set(out, "active", True, required=False)
+
+
+def _top_format(b, o, label="32-bit float (RGBA)"):
+    b.set(o, "format", menu=(label, "rgba32float", "32-bit float"))
+
+
+def build_sim(b, root):
+    col0, row0 = 0, 5
+    w, h = SIM_RESOLUTION
+    inits = {}
+    for i, name in enumerate(("pos_init", "vel_init")):
+        c = b.create(root, "constantTOP", name, col0, row0 + i)
+        b.set(c, "outputresolution", menu=("Custom Resolution", "custom"))
+        b.set(c, "resolutionw", w)
+        b.set(c, "resolutionh", h)
+        _top_format(b, c)
+        for par in ("colorr", "colorg", "colorb", "alpha"):
+            b.set(c, par, 0.0)  # all zero = every particle dead (w = 0)
+        inits[name] = c
+
+    sim = b.create(root, "glslTOP", "sim", col0 + 2, row0)
+    fbs = {}
+    pairs = (("fb_pos", "sel_pos", "pos_init"), ("fb_vel", "sel_vel", "vel_init"))
+    for i, (fb_name, sel_name, init) in enumerate(pairs):
+        fb = b.create(root, "feedbackTOP", fb_name, col0 + 1, row0 + i)
+        b.connect(inits[init], fb)
+        b.connect(fb, sim, i)
+        fbs[sel_name] = fb
+
+    b.set(sim, ("pixeldat", "pdat"), root.op("sim_pixel").path)
+    b.set(sim, "outputresolution", menu=("Use Input", "useinput"))
+    _top_format(b, sim)
+    b.set(sim, ("numcolorbufs", "numcolorbuffers", "colorbuffers"), 4)
+    if not b.seq_blocks(sim, ("vec", "uniform"), len(SIM_UNIFORMS)):
+        b.issue(sim.path, "no 'vec' sequence; using fixed uniform slots")
+    for i, (name, exprs) in enumerate(SIM_UNIFORMS):
+        b.set(sim, (f"vec{i}name", f"uniname{i}"), name)
+        for comp, ex in zip("xyzw", exprs, strict=False):
+            b.set(sim, (f"vec{i}value{comp}", f"value{i}{comp}"), expr=ex)
+
+    sels = {}
+    for i, name in enumerate(("sel_pos", "sel_vel", "sel_col", "sel_streak")):
+        s = b.create(root, "renderselectTOP", name, col0 + 3, row0 + i)
+        b.set(s, "top", sim.path)
+        b.set(s, ("colorbufferindex", "colorbufindex", "colorbuffer", "index"), i)
+        sels[name] = s
+    for sel_name, fb in fbs.items():
+        b.set(fb, "top", sels[sel_name].path)
+    return sels
+
+
+def _blend(b, mat, additive=True, depth=True):
+    b.set(mat, "blending", True)
+    b.set(mat, ("srcblend", "srcblendfactor"), menu=("One",) if additive else ("Source Alpha",))
+    b.set(mat, ("destblend", "dstblend", "destblendfactor"), menu=("One",))
+    b.set(mat, "depthtest", depth, required=False)
+    b.set(mat, ("depthwriting", "writedepth"), False, required=False)
+
+
+def _geo(b, root, name, col, row):
+    g = b.create(root, "geometryCOMP", name, col, row)
+    if g is not None:
+        for c in list(g.children):
+            c.destroy()
+    return g
+
+
+def _flag(sop):
+    if sop is not None:
+        sop.render = True
+        sop.display = True
+
+
+def build_render(b, root, sels):
+    col0, row0 = 5, 5
+    # --- hall, floor grid, markers, paths (Script SOP + Constant MAT lines) ---
+    lines = [
+        ("geo_room", "hall_sop_py", 0.35),
+        ("geo_floor", "floor_grid_sop_py", 0.08),
+        ("geo_markers", "markers_sop_py", 0.7),
+        ("geo_paths", "markers_sop_py", 0.15),
+    ]
+    geos = []
+    for i, (gname, cb, alpha) in enumerate(lines):
+        g = _geo(b, root, gname, col0, row0 + i)
+        geos.append(g)
+        if g is None:
+            continue
+        sop = b.create(g, "scriptSOP", gname.replace("geo_", "") + "_sop", 0, 0)
+        b.set(sop, "callbacks", root.op(cb).path)
+        _flag(sop)
+        mat = b.create(root, "constantMAT", "mat_" + gname.replace("geo_", ""), col0 + 1, row0 + i)
+        for par, v in (("colorr", 1.0), ("colorg", 1.0), ("colorb", 1.0), ("alpha", alpha)):
+            b.set(mat, par, v)
+        b.set(mat, "blending", True)
+        b.set(mat, ("srcblend", "srcblendfactor"), menu=("Source Alpha", "srcalpha"))
+        b.set(mat, ("destblend", "dstblend", "destblendfactor"), menu=("One",))
+        b.set(g, "material", mat.path if mat else "")
+
+    # --- particles: tiny spheres and streak lines, instanced from the simulation textures ---
+    for i, (gname, vdat, samplers) in enumerate(
+        (
+            ("geo_points", "points_vertex", (("sCol", "sel_col"),)),
+            ("geo_streaks", "streaks_vertex", (("sCol", "sel_col"), ("sStreak", "sel_streak"))),
+        )
+    ):
+        g = _geo(b, root, gname, col0, row0 + 4 + i)
+        geos.append(g)
+        if g is None:
+            continue
+        if gname == "geo_points":
+            sop = b.create(g, "sphereSOP", "dot", 0, 0)
+            for par in ("radx", "rady", "radz"):
+                b.set(sop, par, 0.008)  # radius in the SOP: the COMP transform would also scale positions
+            b.set(sop, "rows", 3, required=False)
+            b.set(sop, "cols", 4, required=False)
+        else:
+            sop = b.create(g, "lineSOP", "streak", 0, 0)
+            for par, v in (("pax", 0.0), ("pay", 0.0), ("paz", 0.0), ("pbx", 0.0), ("pby", 0.0), ("pbz", -1.0)):
+                b.set(sop, par, v)
+            b.set(sop, ("points", "divisions"), 2, required=False)
+        _flag(sop)
+        b.set(g, "instancing", True)
+        b.set(g, ("instanceop", "instancetop", "instancechop"), sels["sel_pos"].path)
+        for par, ch in (("instancetx", "r"), ("instancety", "g"), ("instancetz", "b")):
+            b.set(g, par, ch)
+
+        mat = b.create(root, "glslMAT", "mat_" + gname.replace("geo_", ""), col0 + 1, row0 + 4 + i)
+        b.set(mat, ("vdat", "vertexdat"), root.op(vdat).path)
+        b.set(mat, ("pdat", "pixeldat"), root.op("particle_pixel").path)
+        b.seq_blocks(mat, ("sampler",), len(samplers))
+        for k, (uname, top) in enumerate(samplers):
+            b.set(mat, (f"sampler{k}name",), uname)
+            b.set(mat, (f"sampler{k}top", f"top{k}"), sels[top].path)
+        _blend(b, mat, additive=True, depth=False)
+        b.set(g, "material", mat.path if mat else "")
+
+    # --- camera ---
+    target = b.create(root, "nullCOMP", "target", col0 + 2, row0 + 7)
+    b.set(target, "tx", expr="op('scene').par.Hallcx")
+    b.set(target, "ty", expr="op('scene').par.Ceiling / 2")
+    b.set(target, "tz", expr="op('scene').par.Hallcz")
+    cam = b.create(root, "cameraCOMP", "cam", col0 + 2, row0 + 6)
+    order = ("overview", "section", "plan")
+    for k, axis in enumerate("xyz"):
+        vals = [CAMERA_PRESETS[n][0][k] for n in order]
+        b.set(cam, "t" + axis, expr=f"{vals}[op('scene').par.Camera.menuIndex]")
+    b.set(cam, "lookat", target.path if target else "")
+    b.set(cam, "fov", 40.0, required=False)
+    b.set(cam, "near", 0.1, required=False)
+    b.set(cam, "far", 200.0, required=False)
+
+    render = b.create(root, "renderTOP", "render", col0 + 3, row0)
+    b.set(render, "camera", cam.path if cam else "")
+    b.set(render, "geometry", " ".join(g.path for g in geos if g is not None))
+    b.set(render, "lights", "", required=False)
+    b.set(render, "outputresolution", menu=("Custom Resolution", "custom"), required=False)
+    b.set(render, "resolutionw", 1920, required=False)
+    b.set(render, "resolutionh", 1080, required=False)
+    b.set(render, "antialias", menu=("8x", "4x"), required=False)
+    _top_format(b, render, "16-bit float (RGBA)")
+    for par, v in (("bgcolorr", 0.0), ("bgcolorg", 0.0), ("bgcolorb", 0.0)):
+        b.set(render, par, v, required=False)
+    b.set(render, ("bgalpha", "bgcolora"), 1.0, required=False)
+    return render
+
+
+def build_post(b, root, render):
+    col0, row0 = 9, 5
+    comp = b.create(root, "compositeTOP", "trail_max", col0, row0)
+    trail = b.create(root, "nullTOP", "trail", col0 + 1, row0)
+    fb = b.create(root, "feedbackTOP", "fb_trail", col0, row0 + 1)
+    decay = b.create(root, "levelTOP", "decay", col0 + 1, row0 + 1)
+    b.connect(render, comp, 0)
+    b.connect(decay, comp, 1)
+    b.connect(comp, trail)
+    b.connect(render, fb)
+    b.connect(fb, decay)
+    b.set(fb, "top", trail.path if trail else "")
+    b.set(comp, "operand", menu=("Maximum", "max"))
+    b.set(decay, ("brightness1", "brightness"), expr="0.82 + 0.10 * float(op('CSV')['global_curl'])")
+    b.set(decay, "blacklevel", 0.004, required=False)
+    for o in (comp, trail, fb, decay):
+        _top_format(b, o, "16-bit float (RGBA)")
+
+    bloom = b.create(root, "bloomTOP", "bloom", col0 + 2, row0)
+    grade = b.create(root, "levelTOP", "grade", col0 + 3, row0)
+    if bloom is not None:
+        b.connect(trail, bloom)
+        b.connect(bloom, grade)
+        b.set(bloom, ("threshold", "bloomthreshold"), 0.8, required=False)
+        b.set(bloom, ("bloomintensity", "intensity", "strength"), 0.25, required=False)
+    else:
+        b.connect(trail, grade)
+    b.set(grade, ("gamma1", "gamma"), 0.9, required=False)
+    out = b.create(root, "nullTOP", "OUT", col0 + 4, row0)
+    b.connect(grade, out)
+    return out
+
+
+def build():
+    td_dir = _find_td_dir()
+    if td_dir is None:
+        raise RuntimeError(
+            "td/ directory not found. Save this project as <repo>/td/tf24_viewer.toe first, "
+            "or set TF24_TD_DIR to the absolute path of <repo>/td before running."
+        )
+    snap = _snapshot(td_dir)
+    parent = td.op(PARENT_PATH)
+    old = parent.op(ROOT_NAME)
+    if old is not None:
+        old.destroy()
+
+    b = Builder(td_dir)
+    root = b.create(parent, "baseCOMP", ROOT_NAME, 0, 0)
+    root.nodeX, root.nodeY = 0, 0
+    build_scene(b, root)
+    build_text_dats(b, root)
+    build_sync(b, root)
+    sels = build_sim(b, root)
+    render = build_render(b, root, sels)
+    out = build_post(b, root, render)
+
+    # timeline: 60 fps, range = CSV length
+    n = 0
+    try:
+        n = root.op("timeline_sync").module.apply_timeline(root)
+    except Exception as e:
+        b.issue("timeline", str(e))
+    if out is not None and hasattr(root.par, "opviewer"):
+        root.par.opviewer = out.path
+
+    # cook once and collect operator errors (e.g. GLSL compile errors)
+    for o in b.created:
+        try:
+            o.cook(force=True)
+        except Exception:
+            pass
+    for o in b.created:
+        try:
+            err = o.errors(recurse=False)
+        except Exception:
+            err = ""
+        if err:
+            b.issue(o.path, "error: " + err.strip())
+
+    _restore_if_changed(td_dir, snap, b)
+
+    report = root.create(td.tableDAT, "build_report")
+    report.nodeX, report.nodeY = 0, int(-4.5 * GRID_Y)
+    report.clear()
+    report.appendRow(["where", "message"])
+    for where, msg in b.issues:
+        report.appendRow([where, msg])
+
+    print("=" * 72)
+    print(f"[tf24] built {len(b.created)} operators in {root.path}")
+    print("[tf24] td dir: {}  (paths {})".format(td_dir, "relative" if b.relative else "absolute"))
+    print(f"[tf24] timeline: {FPS} fps, frames 1..{n}")
+    if b.issues:
+        print(f"[tf24] {len(b.issues)} issue(s) (also in {report.path}):")
+        for where, msg in b.issues:
+            print(f"  - {where}: {msg}")
+    else:
+        print("[tf24] no issues")
+    print("=" * 72)
+    return root
+
+
+if td is not None:
+    build()

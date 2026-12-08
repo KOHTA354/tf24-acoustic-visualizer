@@ -41,3 +41,7 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "NPY"]
+
+[tool.ruff.lint.per-file-ignores]
+# TouchDesigner callback scripts run inside TD, where op / project / me are injected globals.
+"td/scripts/*.py" = ["F821"]
