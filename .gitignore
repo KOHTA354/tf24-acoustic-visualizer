@@ -10,3 +10,7 @@ output/
 
 # macOS
 .DS_Store
+
+# TouchDesigner project files (rebuilt by td/build_network.py) and autosave backups
+td/*.toe
+td/Backup/

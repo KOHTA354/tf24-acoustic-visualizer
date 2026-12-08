@@ -32,6 +32,13 @@ TF24 パイプラインの出力を、**黒背景・白い微細粒子・建築�
 `.toe` を `td/` 以外に保存した場合は、Textport で先に
 `TF24_TD_DIR = '/absolute/path/to/repo/td'` を実行してから同じ Text DAT を Run Script する（パスは絶対パスで設定される）。
 
+> TouchDesigner は「表示されているオペレータ」しかクックしない。フィードバックで状態を持つ粒子シミュレーションは、
+> `OUT` を表示していないと止まってしまうため、`cook_driver` が毎フレーム出力を引いて進める。
+
+Non-Commercial ライセンスでは Render TOP が最大 1280 × 1280 に制限される（`render` に警告が出るが動作はする。出力は 1280 × 720）。
+
+`.toe`（と TouchDesigner が作る `tf24_viewer.1.toe` などの連番バックアップ）は `.gitignore` 済み。ネットワークは毎回スクリプトから再生成できる。
+
 ### 再実行（冪等）
 
 もう一度 Run Script すると `/project1/tf24` を **削除して作り直す**。手で変えたノードは消えるので、
@@ -50,6 +57,7 @@ TF24 パイプラインの出力を、**黒背景・白い微細粒子・建築�
 | `markers_sop_py`（→ Script SOP ×2） | `td/scripts/markers_sop.py` | 音源・TF24 のマーカー、実測ベクトルの針、直接音・床反射の経路 |
 | `timeline_sync`（Text DAT モジュール） | `td/scripts/timeline_sync.py` | タイムラインを 60 fps・CSV 行数に合わせる |
 | `scene_parexec`（Parameter Execute DAT） | `td/scripts/scene_parexec.py` | `Trackname` 変更・`Applytimeline`・`Resetsim` パルスへの反応 |
+| `cook_driver`（Execute DAT） | `td/scripts/cook_driver.py` | 毎フレーム `OUT` と `sel_vel` をクックし、画面に表示していなくてもシミュレーションを進める |
 | — | `td/build_network.py` | ネットワーク全体の生成 |
 
 各 DAT は **File = 相対パス**、**Sync to File = On** で読み込むので、エディタ（や Claude Code）でファイルを保存すると
@@ -191,7 +199,7 @@ IR の到来方向との整合（音源高 1.2 m の仮定で一次反射を予�
 | Field | `Curlfreq` | Float | `0.35`（1/m） |
 | Field | `Steerradius` | Float | `1.2`（m） |
 | Field | `Steer` | Float | `1.0` |
-| Spawn | `Spawnrate` | Float | `3.0`（1/s） |
+| Spawn | `Spawnrate` | Float | `0.3`（1/s。0.8 で約 50%、3 で約 80% の粒子が常時生存し白飛びする） |
 | Spawn | `Cone` | Float | `65`（度） |
 | Spawn | `Srcradius` | Float | `0.15`（m） |
 | Spawn | `Streak` | Float | `0.04`（s） |
@@ -432,8 +440,8 @@ Near / Far = `0.1` / `100`。カメラワークは `Switch CHOP` などでプリ
 
 | 症状 | 調整 |
 |---|---|
-| まだ塊っぽい・白い | `Spawnrate` を下げる（3 → 1.5）、シェーダーの `bandA` を下げる、点の大きさ（`geo_points` 内 Sphere SOP の半径）を `0.004` に |
-| 粒子が少なく寂しい | `Spawnrate` を上げる（〜6）、または GLSL の解像度を 1024 × 256 に |
+| まだ塊っぽい・白い | `Spawnrate` を下げる（0.3 → 0.15）、シェーダーの `bandA` を下げる、点の大きさ（`geo_points` 内 Sphere SOP の半径）を `0.004` に |
+| 粒子が少なく寂しい | `Spawnrate` を上げる（〜0.8）、または GLSL の解像度を 1024 × 256 に |
 | 床反射が見えにくい | `scene` の `Camera` を Section（カメラ B）に切り替える（Near で手前を切る）、`Restitution` を上げる（0.75 → 0.9） |
 | 壁まで届かない | `Speed` を上げる（6.5 → 8）/ `Drag` を下げる（0.1 → 0.05）/ 寿命（シェーダー内 `life`）を延ばす / `Cone` を広げる（65 → 80°） |
 | 壁に届くが反射が分からない | `Diffuse` を下げる（0.35 → 0.15、鏡面寄り）、`flash` の係数（シェーダー末尾の `0.5 * flash`）を上げる |

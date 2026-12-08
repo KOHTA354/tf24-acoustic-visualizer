@@ -41,6 +41,12 @@ SCRIPT_FILES = {
     "markers_sop_py": "scripts/markers_sop.py",
     "timeline_sync": "scripts/timeline_sync.py",
     "scene_parexec": "scripts/scene_parexec.py",
+    "cook_driver": "scripts/cook_driver.py",
+}
+# DAT type per script (default: Text DAT)
+DAT_TYPES = {
+    "scene_parexec": ("parameterexecuteDAT", "parexecDAT"),
+    "cook_driver": ("executeDAT",),
 }
 SHADER_FILES = {
     "sim_pixel": "shaders/sim_pixel.glsl",
@@ -69,7 +75,7 @@ SCENE_PARS = [
     ("Field", "float", "Curlfreq", "Curl Frequency (1/m)", 0.35),
     ("Field", "float", "Steerradius", "Steer Radius (m)", 1.2),
     ("Field", "float", "Steer", "Steer Strength", 1.0),
-    ("Spawn", "float", "Spawnrate", "Spawn Rate (1/s)", 3.0),
+    ("Spawn", "float", "Spawnrate", "Spawn Rate (1/s)", 0.3),
     ("Spawn", "float", "Cone", "Cone Half-Angle (deg)", 65.0),
     ("Spawn", "float", "Srcradius", "Source Radius (m)", 0.15),
     ("Spawn", "float", "Streak", "Streak Time (s)", 0.04),
@@ -210,7 +216,8 @@ class Builder:
                 self._set_menu(p, menu)
             elif expr is not None:
                 p.expr = expr
-                p.mode = td.ParMode.EXPRESSION
+                # ParMode is not exported by the `td` module in every build; take it from the par.
+                p.mode = type(p.mode).EXPRESSION
             else:
                 p.val = value
         except Exception as e:
@@ -326,7 +333,7 @@ def build_text_dats(b, root):
     dats = {}
     rows = list(SCRIPT_FILES.items()) + list(SHADER_FILES.items())
     for i, (name, rel) in enumerate(rows):
-        dtype = ("parameterexecuteDAT", "parexecDAT") if name == "scene_parexec" else ("textDAT",)
+        dtype = DAT_TYPES.get(name, ("textDAT",))
         d = b.create(root, dtype, name, i % 3, 1.2 + i // 3 * 0.8)
         b.link_file(d, rel)
         dats[name] = d
@@ -337,6 +344,10 @@ def build_text_dats(b, root):
         b.set(pe, ("valuechange",), True, required=False)
         b.set(pe, ("onpulse",), True, required=False)
         b.set(pe, ("active",), True, required=False)
+    cd = dats.get("cook_driver")
+    if cd is not None:
+        b.set(cd, "framestart", True)
+        b.set(cd, ("active",), True, required=False)
     return dats
 
 
@@ -361,8 +372,8 @@ def build_sync(b, root):
     look = b.create(root, "lookupCHOP", "csv_lookup", col0 + 2, row0)
     b.connect(idx, look, 0)
     b.connect(d2c, look, 1)
-    b.set(look, ("indexrange1", "indexrangestart"), 0)
-    b.set(look, ("indexrange2", "indexrangeend"), expr="op('csv_chop').numSamples - 1")
+    b.set(look, ("index1", "indexrange1", "indexrangestart"), 0)
+    b.set(look, ("index2", "indexrange2", "indexrangeend"), expr="op('csv_chop').numSamples - 1")
     csv = b.create(root, "nullCHOP", "CSV", col0 + 3, row0)
     b.connect(look, csv)
 
@@ -425,6 +436,7 @@ def build_sim(b, root):
         s = b.create(root, "renderselectTOP", name, col0 + 3, row0 + i)
         b.set(s, "top", sim.path)
         b.set(s, ("colorbufferindex", "colorbufindex", "colorbuffer", "index"), i)
+        _top_format(b, s)  # keep float state (default would be 8-bit)
         sels[name] = s
     for sel_name, fb in fbs.items():
         b.set(fb, "top", sels[sel_name].path)
