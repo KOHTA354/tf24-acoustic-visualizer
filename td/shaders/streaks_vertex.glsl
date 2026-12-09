@@ -9,17 +9,21 @@
 uniform sampler2D sCol;
 uniform sampler2D sStreak;
 
-// distance fog: elements beyond the TF24 (seen from the camera) sink into the dark.
-// uFog.xyz = TF24 position, uFog.w = amount 0..1; uFogR = depth range [m] (hall half width)
+// distance fog: elements beyond the TF24 (seen from the camera) sink into the dark; height fog darkens the floor side.
+// uFog.xyz = TF24 position, uFog.w = amount 0..1; uFogR = depth range [m] (hall half width);
+// uFogH.x = height fog amount 0..1, uFogH.y = height [m] above which there is no height fog
 uniform vec4  uFog;
 uniform float uFogR;
+uniform vec2  uFogH;
 
 float fogFactor(vec4 worldPos) {
     vec3 eye = uTDMats[TDCameraIndex()].camInverse[3].xyz;   // camera position in world space
     float d  = distance(worldPos.xyz, eye);
     float dc = distance(uFog.xyz, eye);
     float t  = (d - dc) / max(uFogR, 1e-3);           // -1 near side of the hall, +1 far side
-    return 1.0 - uFog.w * smoothstep(-0.6, 1.0, t);
+    float depth  = 1.0 - uFog.w * smoothstep(-0.6, 1.0, t);
+    float height = 1.0 - uFogH.x * (1.0 - smoothstep(0.0, max(uFogH.y, 1e-3), worldPos.y));
+    return depth * height;
 }
 
 out Vertex {

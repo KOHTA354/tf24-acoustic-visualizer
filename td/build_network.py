@@ -99,9 +99,9 @@ SCENE_PARS = [
     ("Look", "menu", "Camera", "Camera", ("overview", "section", "plan")),
     # contrast: short-lived particles, brightness that follows the music, flashes on attacks
     ("Dynamics", "float", "Lifescale", "Life Scale (x base life)", 0.7),
-    ("Dynamics", "float", "Levelfloor", "Brightness at Silence (0-1)", 0.12),
-    ("Dynamics", "float", "Levelgamma", "Level Gamma", 1.6),
-    ("Dynamics", "float", "Flashgain", "Attack Flash Gain (newborn particles)", 3.0),
+    ("Dynamics", "float", "Levelfloor", "Brightness at Silence (0-1)", 0.22),
+    ("Dynamics", "float", "Levelgamma", "Level Gamma", 1.8),
+    ("Dynamics", "float", "Flashgain", "Attack Flash Gain (newborn particles)", 4.0),
     ("Dynamics", "float", "Kickspeed", "Attack Speed Boost", 0.6),
     ("Dynamics", "float", "Kicklag", "Attack Decay (s)", 0.15),
     ("Dynamics", "float", "Flashage", "Attack Flash Particle Age (s)", 0.25),
@@ -203,8 +203,13 @@ ROOT_PARS = [
     # minimal look: depth fog, a near-invisible hall that only appears where sound reflects, point markers
     ("Look", "float", "Fog", "Distance Fog (0-1)", 0.85),
     ("Look", "float", "Hallbase", "Hall Line Base Alpha (0-1)", 0.07),
-    ("Look", "float", "Wallglow", "Wall Reflection Glow (0-1)", 0.35),
-    ("Look", "float", "Wallhold", "Wall Glow Hold (s)", 0.9),
+    ("Look", "float", "Wallglow", "Wall Reflection Glow (0-1)", 0.6),
+    ("Look", "float", "Wallhold", "Wall Glow Hold (s)", 0.75),
+    ("Look", "float", "Wallstroke", "Wall Stroke Length (m)", 0.6),
+    ("Look", "float", "Floorglow", "Floor / Ceiling Hit Weight (walls = 1)", 0.3),
+    ("Look", "float", "Wallafterglow", "Wall Afterglow (per frame, > Traildecay)", 0.94),
+    ("Look", "float", "Heightfog", "Height Fog (0-1, darker toward the floor)", 0.35),
+    ("Look", "float", "Heightfogh", "Height Fog Top (m)", 3.0),
     ("Look", "float", "Markers", "Markers / Reticle Brightness (0-1)", 0.6),
     ("Look", "float", "Sourceglow", "Source Marker Glow", 1.0),
     ("HUD", "toggle", "Hud", "Show Data HUD", True),
@@ -216,7 +221,9 @@ ROOT_PARS = [
 FOG_UNIFORMS = [
     ("uFog", [S + "Micx", S + "Micy", S + "Micz", "parent().par.Fog"]),
     ("uFogR", [S + "Hallr"]),
+    ("uFogH", ["parent().par.Heightfog", "parent().par.Heightfogh"]),
 ]
+SIM_HALL = dict(SIM_UNIFORMS)  # uHall / uCeil, shared with the wall-stroke shader
 KICK_MAX = "max(" + ", ".join(f"float(op('KICK')['kick{_b}'])" for _b in ("1k", "2k", "4k")) + ")"
 # 0.2 at silence -> 1.0 at full loudness or on a strong attack (squared: stays dark until the music is clearly on)
 SRC_PULSE = f"(0.2 + 0.8 * max(float(op('LOUD')['loud']) ** 2, {KICK_MAX} ** 2))"
@@ -709,19 +716,36 @@ def build_render(b, root, sels):
         _blend(b, mat, additive=True, depth=False)
         b.set(g, "material", mat.path if mat else "")
 
-    # --- particles: tiny spheres, streak lines and wall-hit glow, instanced from the simulation textures ---
+    # --- particles: tiny spheres, streak lines and wall-hit strokes, instanced from the simulation textures ---
+    hit_geos = []
     for i, (gname, vdat, inst, samplers, extra) in enumerate(
         (
             ("geo_points", "points_vertex", "sel_pos", (("sCol", "sel_col"),), []),
             ("geo_streaks", "streaks_vertex", "sel_pos", (("sCol", "sel_col"), ("sStreak", "sel_streak")), []),
-            ("geo_hits", "hits_vertex", "sel_hit", (("sHit", "sel_hit"),), [("uHitA", ["parent().par.Wallglow"])]),
+            (
+                "geo_hits",
+                "hits_vertex",
+                "sel_hit",
+                (("sHit", "sel_hit"),),
+                [
+                    ("uHitA", ["parent().par.Wallglow"]),
+                    ("uStroke", ["parent().par.Wallstroke", "parent().par.Floorglow"]),
+                    ("uHall", SIM_HALL["uHall"]),
+                    ("uCeil", SIM_HALL["uCeil"]),
+                ],
+            ),
         )
     ):
         g = _geo(b, root, gname, col0, row0 + 4.5 + i)
-        geos.append(g)
+        (hit_geos if gname == "geo_hits" else geos).append(g)
         if g is None:
             continue
-        if gname in ("geo_points", "geo_hits"):
+        if gname == "geo_hits":  # short stroke along the surface, bright middle (3 points)
+            sop = b.create(g, "lineSOP", "stroke", 0, 0)
+            for par, v in (("pax", -0.5), ("pay", 0.0), ("paz", 0.0), ("pbx", 0.5), ("pby", 0.0), ("pbz", 0.0)):
+                b.set(sop, par, v)
+            b.set(sop, ("points", "divisions"), 3, required=False)
+        elif gname == "geo_points":
             sop = b.create(g, "sphereSOP", "dot", 0, 0)
             for par in ("radx", "rady", "radz"):
                 b.set(sop, par, 0.008)  # radius in the SOP: the COMP transform would also scale positions
@@ -790,7 +814,14 @@ def build_render(b, root, sels):
     b.set(orb, "lookat", tgt.path if tgt else "")
     _lens(b, orb, "parent().par.Camfov")
 
-    render = b.create(root, "renderTOP", "render", col0 + 3, row0)
+    render = _render_top(b, root, "render", geos, col0 + 3, row0)
+    # wall-hit strokes in their own pass: build_post gives them a longer afterglow than the particle trails
+    render_hits = _render_top(b, root, "render_hits", hit_geos, col0 + 3, row0 + 1)
+    return render, render_hits
+
+
+def _render_top(b, root, name, geos, col, row):
+    render = b.create(root, "renderTOP", name, col, row)
     modes = next(p[4] for p in ROOT_PARS if p[2] == "Cammode")
     names = [CAMERA_OPS[m] for m in modes]
     b.set(render, "camera", expr=f"{names}[parent().par.Cammode.menuIndex]")
@@ -807,7 +838,7 @@ def build_render(b, root, sels):
     return render
 
 
-def build_post(b, root, render):
+def build_post(b, root, render, render_hits=None):
     col0, row0 = 9, 5
     comp = b.create(root, "compositeTOP", "trail_max", col0, row0)
     trail = b.create(root, "nullTOP", "trail", col0 + 1, row0)
@@ -825,6 +856,29 @@ def build_post(b, root, render):
     b.set(decay, "blacklevel", 0.004, required=False)
     for o in (comp, trail, fb, decay):
         _top_format(b, o, "16-bit float (RGBA)")
+
+    # wall-hit afterglow: the same max-feedback as the trails, with a slower decay (Wallafterglow), added on top
+    if render_hits is not None:
+        hcomp = b.create(root, "compositeTOP", "hits_max", col0, row0 + 2)
+        htrail = b.create(root, "nullTOP", "hits_trail", col0 + 1, row0 + 2)
+        hfb = b.create(root, "feedbackTOP", "fb_hits", col0, row0 + 3)
+        hdecay = b.create(root, "levelTOP", "hits_decay", col0 + 1, row0 + 3)
+        b.connect(render_hits, hcomp, 0)
+        b.connect(hdecay, hcomp, 1)
+        b.connect(hcomp, htrail)
+        b.connect(render_hits, hfb)
+        b.connect(hfb, hdecay)
+        b.set(hfb, "top", htrail.path if htrail else "")
+        b.set(hcomp, "operand", menu=("Maximum", "max"))
+        b.set(hdecay, ("brightness1", "brightness"), expr="parent().par.Wallafterglow")
+        b.set(hdecay, "blacklevel", 0.002, required=False)
+        both = b.create(root, "compositeTOP", "trail_plus_hits", col0 + 1.5, row0 + 1)
+        b.connect(trail, both, 0)
+        b.connect(htrail, both, 1)
+        b.set(both, "operand", menu=("Add", "add"))
+        for o in (hcomp, htrail, hfb, hdecay, both):
+            _top_format(b, o, "16-bit float (RGBA)")
+        trail = both
 
     bloom = b.create(root, "bloomTOP", "bloom", col0 + 2, row0)
     grade = b.create(root, "levelTOP", "grade", col0 + 3, row0)
@@ -907,8 +961,8 @@ def build():
     build_text_dats(b, root)
     build_sync(b, root)
     sels = build_sim(b, root)
-    render = build_render(b, root, sels)
-    out = build_post(b, root, render)
+    render, render_hits = build_render(b, root, sels)
+    out = build_post(b, root, render, render_hits)
 
     # timeline: 60 fps, range = CSV length
     n = 0

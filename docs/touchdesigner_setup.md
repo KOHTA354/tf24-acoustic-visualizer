@@ -416,7 +416,7 @@ GPU が厳しい場合は解像度を **512 × 128**（65,536 粒子）に下げ
 [Geometry COMP: geo_reticle]  Script SOP（markers_sop.py: 照準ライン）          + GLSL MAT lines（α = Markers × (0.2 + 0.5 × 最大レベル)）
 [Geometry COMP: geo_points]   Sphere SOP（半径 0.008）を sel_pos でインスタンス + GLSL MAT（points_vertex / particle_pixel）
 [Geometry COMP: geo_streaks]  Line SOP（0,0,0 → 0,0,−1）を sel_pos でインスタンス + GLSL MAT（streaks_vertex / particle_pixel）
-[Geometry COMP: geo_hits]     Sphere SOP を sel_hit（最後の反射点）でインスタンス + GLSL MAT（hits_vertex / particle_pixel）
+[Geometry COMP: geo_hits]     Line SOP（3 点、−0.5 → 0.5）を sel_hit（最後の反射点）でインスタンス + GLSL MAT（hits_vertex）→ 専用の Render TOP: render_hits
 [Camera COMP: cam_orbit / cam_manual / cam] + [Null COMP: orbit_pivot / orbit_target / target]（§5-6）
                     ▼
 [Render TOP: render]  1920×1080, Antialias 8x, Pixel Format 16-bit float, 背景 黒(α=1)
@@ -457,10 +457,28 @@ Q = (Sx + (Mx − Sx)·t, 0, Sz + (Mz − Sz)·t)
 `t = (d − dc) / Hallr`（ホールの手前側 −1 〜 奥側 +1）として、明るさ・α に `1 − Fog × smoothstep(−0.6, 1, t)` を掛ける。
 ぼかしではなく **明るさの差** で前後を見せるので、輪郭は甘くならない。カメラとの相対距離で決まるので、周回・手動・プリセットのどのカメラでも同じ効き方になる。
 
+**高さフォグ**: さらに高さ `y` で `1 − Heightfog × (1 − smoothstep(0, Heightfogh, y))` を掛ける（床に近いほど暗い）。
+距離フォグは真上から見るとほとんど差が出ない（どこもカメラから同じくらいの距離）が、高さフォグは見下ろしの視点でも
+床 → 音源の高さ → 天井の上下の立体感を出す。既定（0.35 / 3 m）では床が 65 %、音源・TF24 の高さ（1.2 m）が約 77 %、3 m 以上は 100 %。
+
 **壁反射で浮かび上がるホール**: ホールの線は `Hallbase`（既定 0.07）でほぼ見えない。代わりに、シミュレーションの 5 枚目のカラーバッファ
-（`sel_hit`: xyz = 最後に壁・床・天井で反射した位置、w = 反射エネルギー）を `geo_hits` で点として描く。
-反射エネルギーは帯域レベルと原音の音量に比例し、`Wallhold` 秒で減衰する。
-音が鳴っている間は反射している壁面だけがぼんやり浮かび、音が止むと輪郭も暗闇に消える。
+（`sel_hit`: xyz = 最後に壁・床・天井で反射した位置、w = 反射エネルギー）を `geo_hits` で **反射面に沿った短い線（ストローク）** として描く。
+
+- `hits_vertex.glsl` の `surfaceTangent()` が反射点にいちばん近い面（床・天井・8 枚の壁）を判定する
+  （壁の向きと順番はシミュレーションの `wallNormal()` と同じ）。
+- 壁: 壁に沿った水平のストローク（八角形の輪郭をなぞる）。床・天井: ホール中心まわりの円周方向（床に広がる波紋）。
+- 長さは `Wallstroke × (0.4 + 0.6 × エネルギー)`。中央が明るく両端が透明。床・天井は `Floorglow`（0.3）倍に抑え、輪郭は壁が担う。
+- 反射エネルギーは帯域レベルと原音の音量に比例し、`Wallhold` 秒で減衰する。
+
+ストロークは粒子と別の `render_hits` で描き、粒子の残像（`Traildecay` 0.70）より長い **専用の残光**（`Wallafterglow` 0.94 / フレーム）を持たせる:
+
+```
+[render_hits] ─► [Composite: hits_max (Maximum)] ─► [Null: hits_trail] ─┐
+                  ▲ [Level: hits_decay (Wallafterglow)] ◄─ [Feedback: fb_hits] ◄┘
+[trail] + [hits_trail] ─► [Composite: trail_plus_hits (Add)] ─► bloom ─► grade
+```
+
+音が鳴っている間は反射している壁面の輪郭だけが浮かび上がり、音が止むとゆっくり暗闇に消える。
 
 **マイクロ・データ HUD**: `grade` の後（残像の後）に Text TOP を 4 つ重ねる。`cook_driver` が毎フレーム `td/scripts/hud.py` を呼んで文字を更新する。
 
@@ -475,8 +493,13 @@ Q = (Sx + (Mx − Sx)·t, 0, Sz + (Mz − Sz)·t)
 |---|---|---|
 | `Fog` | `0.85` | 距離フォグの強さ。ホールの奥側の要素が `1 − 0.85 = 15 %` まで暗くなる |
 | `Hallbase` | `0.07` | ホールの線の基本の明るさ（5〜10 % 推奨）。床グリッドはその半分 |
-| `Wallglow` | `0.35` | 反射点の明るさ |
-| `Wallhold` | `0.9` | 反射点が消えるまでの時間 [s] |
+| `Wallglow` | `0.6` | 壁のストロークの明るさ |
+| `Wallhold` | `0.75` | 反射エネルギーが消えるまでの時間 [s] |
+| `Wallstroke` | `0.6` | ストロークの長さ [m]（反射エネルギーが最大のとき） |
+| `Floorglow` | `0.3` | 床・天井のストロークの明るさ（壁 = 1 に対する倍率） |
+| `Wallafterglow` | `0.94` | ストロークの残光（1 フレームあたりの残り率。粒子の `Traildecay` より長く残る） |
+| `Heightfog` | `0.35` | 高さフォグの強さ（床での暗さ） |
+| `Heightfogh` | `3.0` | 高さフォグがなくなる高さ [m] |
 | `Markers` | `0.6` | 音源・TF24 マーカーと照準ラインの明るさ |
 | `Sourceglow` | `1.0` | 音源マーカーだけの明るさ・強調度（TF24・ホールのバランスは変えない）。初見の鑑賞者向けに強めるなら 1.5、目立たせたくなければ 0.5 |
 | `Hud` / `Hudbright` / `Hudsize` | On / `0.42` / `11` | HUD の表示・明るさ・文字サイズ（px）。フォントは Menlo（等幅） |
@@ -630,9 +653,9 @@ FOV: すべてのカメラで `Camfov`（既定 60°）。Near / Far = `0.1` / `
 |---|---|---|
 | `Drag`（Motion） | `0.5` | 減速。粒子が壁付近で失速して消え、ホールに溜まらない |
 | `Lifescale` | `0.7` | 帯域ごとの寿命（1k 7 s / 2k 5 s / 4k 2.5 s）に掛ける倍率 |
-| `Levelfloor` | `0.12` | 帯域レベル `magnitude_visual` が 0 のときの明るさ（無音でも完全には消さない） |
-| `Levelgamma` | `1.6` | 帯域レベル → 明るさのカーブ。大きいほど小さな音は暗く、大きな音だけ光る |
-| `Flashgain` | `3.0` | アタック（`kick`）で、**そのアタックで生まれた粒子だけ** を一瞬明るくする強さ |
+| `Levelfloor` | `0.22` | 帯域レベル `magnitude_visual` が 0 のときの明るさ（無音でも完全には消さない。旧 0.12） |
+| `Levelgamma` | `1.8` | 帯域レベル → 明るさのカーブ。大きいほど小さな音は暗く、大きな音だけ光る |
+| `Flashgain` | `4.0` | アタック（`kick`）で、**そのアタックで生まれた粒子だけ** を一瞬明るくする強さ |
 | `Flashage` | `0.25` | アタックで光る粒子の年齢 [s]（`exp(−age / Flashage)`）。古い粒子は光らないので、ホール全体が一斉に点滅しない |
 | `Kickspeed` | `0.6` | アタック時に生まれる粒子の初速の上乗せ（勢いよく飛び出す） |
 | `Kicklag` | `0.15` | `kick` の減衰時間 [s]（`emission` との差が縮む速さ） |
@@ -693,8 +716,24 @@ uv run tf24-av-check td/movieout.1.mov --json output/reports/av_check.json
 | 白飛び（p95） | 0 % | 0 % |
 | ストロボ感（p99） | **5.70×** | **2.32×** |
 
-光らせ方を局所（音源から飛び出す束）に変えたぶん、アタック追従と明暗比は下がるが目標内。全体はより暗くなるので、
-投影環境で暗すぎる場合は `Levelfloor` を上げる（0.12 → 0.2）。
+光らせ方を局所（音源から飛び出す束）に変えたぶん、アタック追従と明暗比は下がるが目標内。
+
+暗部の底上げ・壁のストローク・高さフォグを加えた後（既定値・60 fps）:
+
+| 指標 | 直す前（上の表の右列） | 底上げ後 |
+|---|---|---|
+| 平均輝度（中央値、0〜255） | 0.84（小音量 0.75 / 大音量 1.90） | **1.10**（小音量 1.01 / 大音量 2.04）= 約 1.3 倍 |
+| 見えている画素（輝度 > 6） | 2.9 % | **4.2 %** |
+| 発光率（中央値） | 0.75 % | 0.93 % |
+| 明暗比 | 2.54× | **2.03×**（目標 2× ぎりぎり） |
+| 音量追従 | 0.42 | 0.40（目標 0.5 に届かない） |
+| アタック追従 | 0.40 | 0.40 |
+| 白飛び（p95） | 0 % | 0 % |
+| ストロボ感（p99） | 2.32× | **1.99×** |
+
+`Levelfloor` を 0.22 に上げると静かな部分が大きな部分より大きく明るくなり、明暗比が 1.95× まで下がった。
+`Levelgamma` 1.8（中くらいの音を少し抑える）・`Flashgain` 4.0（アタックの束を明るく）・`Wallhold` 0.75 s（壁の光が静かな部分まで残りすぎない）で戻している。
+さらに明るくしたい場合、明暗比が 2× を割らないよう `Levelfloor` と一緒に `Flashgain` を上げる。
 
 録画のコツ: Movie File Out TOP の Audio CHOP に `audio_in` を指定し、Audio Codec は **ALAC / PCM**（既定の MP3 は 44.1 kHz 以外を受け付けない）。
 `project.realTime = False` にして再生すると、処理が重くてもフレームを落とさず 60 fps で書き出せる。
@@ -714,7 +753,9 @@ uv run tf24-av-check td/movieout.1.mov --json output/reports/av_check.json
 | TF24 での曲がりが分からない | `Steerradius` を広げる（1.2 → 2.0）、`Steer` を上げる |
 | 残像が長すぎる | `Traildecay` を下げる（0.70 → 0.6） |
 | 画面が常に灰色の霧になる | `Drag` を上げる（0.5 → 0.8）、`Lifescale` を下げる（0.7 → 0.5）、`Traildecay` を下げる |
-| 静かな部分が暗すぎる | `Levelfloor` を上げる（0.12 → 0.25）、`Loudweight` を下げる（0.9 → 0.6）、`Loudrange` を広げる（18 → 30） |
+| 静かな部分が暗すぎる | `Levelfloor` を上げる（0.22 → 0.3）、`Loudweight` を下げる（0.9 → 0.6）、`Loudrange` を広げる（18 → 30）。明暗比を `tf24-av-check` で確認 |
+| ホールの輪郭が見えにくい | `Wallglow` を上げる（0.6 → 0.9）、`Wallafterglow` を上げる（0.94 → 0.96）、`Wallstroke` を延ばす（0.6 → 1.0） |
+| 床側が暗すぎる / 上下の差が弱い | `Heightfog` を下げる / 上げる（0.35）、`Heightfogh` で効く高さを変える（3 m） |
 | ビートが見えない | `Flashgain` を上げる（3.0 → 4.0）、`Flashage` を延ばす（0.25 → 0.4）、`Kickspeed` を上げる（0.6 → 1.0） |
 | 拍で画面全体がチカチカする | `Flashage` を短く（0.25 → 0.15）、`Loudrise` を延ばす（0.06 → 0.12）。`tf24-av-check` のストロボ感で確認 |
 | 音と放出がずれる | `Avoffset` を `-1`〜`-3`（§2） |

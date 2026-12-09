@@ -60,7 +60,7 @@ def test_material_uniforms_match_shaders():
     expected = {  # shader -> samplers + uniforms the builder provides (Samplers / Vectors pages)
         "points_vertex": {"sCol"} | fog,
         "streaks_vertex": {"sCol", "sStreak"} | fog,
-        "hits_vertex": {"sHit", "uHitA"} | fog,
+        "hits_vertex": {"sHit", "uHitA", "uStroke", "uHall", "uCeil"} | fog,
         "lines_vertex": {"uLine"} | fog,
     }
     for shader, names in expected.items():
@@ -86,6 +86,38 @@ def test_minimal_look_parameters():
     assert "par.Sourceglow" in src and "op('LOUD')['loud']" in src and "KICK" in src and "par.Markers" in src
     assert set(BN.HUD_CORNERS) == {"hud_tl", "hud_tr", "hud_bl", "hud_br"}
     assert set(BN.HUD_CORNERS) == set(_load_script("hud").CORNERS)
+
+
+def test_wall_strokes_have_their_own_longer_afterglow():
+    rp = {p[2]: p[4] for p in BN.ROOT_PARS}
+    sp = {p[2]: p[4] for p in BN.SCENE_PARS}
+    assert rp["Wallafterglow"] > sp["Traildecay"] + 0.1  # outlives the particle trails
+    assert 0.0 < rp["Wallafterglow"] < 1.0 and 0.2 <= rp["Wallstroke"] <= 1.5
+    src = (TD / "build_network.py").read_text(encoding="utf-8")
+    assert '"render_hits", hit_geos' in src and '(hit_geos if gname == "geo_hits" else geos)' in src
+    assert 'expr="parent().par.Wallafterglow"' in src and 'menu=("Add", "add")' in src
+    shader = (TD / "shaders" / "hits_vertex.glsl").read_text(encoding="utf-8")
+    assert "vec4 surfaceTangent(vec3 p)" in shader and "tng = vec3(-n.y, 0.0, n.x)" in shader  # along the wall
+    assert "mix(uStroke.y, 1.0, st.w)" in shader and 0.0 <= rp["Floorglow"] < 1.0  # walls brighter than floor
+    assert "flat" not in shader.replace("// ", "")  # GLSL keyword: must not be used as a name
+    sim = (TD / "shaders" / "sim_pixel.glsl").read_text(encoding="utf-8")
+    normals = re.findall(r"if \(i == \d\) return (vec2\([^)]*\));", sim)
+    assert normals == re.findall(r"if \(i == \d\) return (vec2\([^)]*\));", shader)  # same wall order as the sim
+
+
+def test_height_fog_darkens_toward_the_floor():
+    rp = {p[2]: p[4] for p in BN.ROOT_PARS}
+    assert 0.0 < rp["Heightfog"] <= 0.5 and rp["Heightfogh"] > 1.2  # the source / TF24 height stays partly lit
+    assert dict(BN.FOG_UNIFORMS)["uFogH"] == ["parent().par.Heightfog", "parent().par.Heightfogh"]
+    for shader in ("points_vertex", "streaks_vertex", "hits_vertex", "lines_vertex"):
+        text = (TD / "shaders" / f"{shader}.glsl").read_text(encoding="utf-8")
+        assert "1.0 - uFogH.x * (1.0 - smoothstep(0.0, max(uFogH.y, 1e-3), worldPos.y))" in text, shader
+        assert "return depth * height;" in text, shader
+
+
+def test_base_level_is_lifted():
+    sp = {p[2]: p[4] for p in BN.SCENE_PARS}
+    assert 0.2 <= sp["Levelfloor"] <= 0.24
 
 
 def test_hud_azimuth_elevation_follow_tf24_convention():
