@@ -31,6 +31,7 @@ uniform vec4  uSpawn;    // x spawn rate [1/s], y cone half-angle [deg], z sourc
 uniform vec4  uDyn;      // x life scale, y brightness floor at silence 0..1, z level gamma, w attack flash gain
 uniform vec4  uKick;     // xyz attack kick 0..1 (1k, 2k, 4k: emission minus its lagged copy), w kick speed boost
 uniform vec2  uLoud;     // x loudness of the audio being played 0..1, y how much it drives exposure 0..1
+uniform vec2  uFlash;    // x attack flash age [s]: only particles born within ~this time flash (no whole-hall strobe)
 uniform vec2  uWall;     // x wall-hit hold time [s] (glow decay), y unused
 
 layout(location = 0) out vec4 fragColor[TD_NUM_COLOR_BUFFERS];
@@ -196,7 +197,10 @@ void main() {
         // brightness follows the band level (silence -> uDyn.y) and flashes on attacks
         float level = mix(uDyn.y, 1.0, pow(clamp(pick(uMag, band), 0.0, 1.0), uDyn.z));
         level *= mix(1.0 - uLoud.y, 1.0, uLoud.x);   // global exposure follows what the speakers play
-        a = near * fade * (bandA * (0.15 + 0.85 * spdA) + 0.5 * flash) * level * (1.0 + uDyn.w * kick);
+        // the attack flash lights only the particles the attack just emitted (age ~ 0): the beat bursts out of
+        // the source instead of the whole hall flashing at once
+        float fresh = exp(-age / max(uFlash.x, 1e-3));
+        a = near * fade * (bandA * (0.15 + 0.85 * spdA) + 0.5 * flash) * level * (1.0 + uDyn.w * kick * fresh);
     } else {
         v = vec3(0.0);
         flash = 0.0;

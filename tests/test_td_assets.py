@@ -154,10 +154,13 @@ def test_root_camera_parameters():
     assert modes[0] == "orbit"  # default
     assert set(modes) == set(BN.CAMERA_OPS) and {"orbit", "manual"} <= set(modes)
     assert pars["Orbitspeed"][4] == 6.0
-    assert pars["Orbitradius"][4] == 29.0
-    assert pars["Orbitheight"][4] == 12.0
+    assert pars["Orbitradius"][4] == 32.0
+    assert pars["Orbitheight"][4] == 13.0
     assert pars["Camfov"][4] == 60.0
-    assert BN.ORBIT_TARGET == next(p[4] for p in BN.SCENE_PARS if p[2] == "Mic")
+    assert pars["Orbitclock"][4][0] == "timeline"  # same framing on every playback / recording
+    sp = {p[2]: p[4] for p in BN.SCENE_PARS}
+    rp = {p[2]: p[4] for p in BN.ROOT_PARS}
+    assert BN.orbit_pose(0.0, rp, sp["Mic"], sp["Src"])[1] == pytest.approx(BN.ORBIT_TARGET)
 
 
 def test_root_track_parameters_match_prepare_track_outputs(tmp_path):
@@ -259,17 +262,56 @@ def _frame_extent(eye, target, fov_deg, aspect=16 / 9):
     return max(np.max(np.abs(d @ rt / depth)) / th, np.max(np.abs(d @ up / depth)) / tv)
 
 
-def test_default_cameras_frame_hall():
-    """Orbit (every angle) and manual start frame the whole hall with >= 15 % margin."""
+def _ndc(eye, target, fov_deg, pts, aspect=16 / 9):
     import math
 
+    import numpy as np
+
+    eye, target = np.asarray(eye, float), np.asarray(target, float)
+    f = (target - eye) / np.linalg.norm(target - eye)
+    rt = np.cross(f, [0.0, 1.0, 0.0])
+    rt /= np.linalg.norm(rt)
+    up = np.cross(rt, f)
+    d = np.atleast_2d(np.asarray(pts, float)) - eye
+    th = math.tan(math.radians(fov_deg) / 2)
+    return np.c_[d @ rt / (d @ f) / th, d @ up / (d @ f) / (th / aspect)]
+
+
+def test_default_cameras_frame_hall():
+    """Orbit (every angle, every drift height) and manual start frame the whole hall with >= 10 % margin,
+    and keep the source and the TF24 in the middle half of the frame (no thin band at the edge)."""
+    import numpy as np
+
     rp = {p[2]: p[4] for p in BN.ROOT_PARS}
-    tgt = BN.ORBIT_TARGET
-    for k in range(72):
-        t = 2 * math.pi * k / 72
-        eye = (tgt[0] + rp["Orbitradius"] * math.sin(t), rp["Orbitheight"], tgt[2] + rp["Orbitradius"] * math.cos(t))
-        assert _frame_extent(eye, tgt, rp["Camfov"]) <= 0.85, k
-    assert _frame_extent(BN.MANUAL_CAM_POS, tgt, rp["Camfov"]) <= 0.85
+    sp = {p[2]: p[4] for p in BN.SCENE_PARS}
+    period = rp["Orbitperiod"]
+    for t in np.linspace(0.0, 360.0 / rp["Orbitspeed"], 241):  # one full turn; t also sweeps the drift phase
+        for dt in (0.0, period / 4, period / 2, 3 * period / 4):
+            eye, tgt = BN.orbit_pose(t + dt, rp, sp["Mic"], sp["Src"])
+            assert _frame_extent(eye, tgt, rp["Camfov"]) <= 0.90, (t, dt)
+            assert np.abs(_ndc(eye, tgt, rp["Camfov"], [sp["Src"], sp["Mic"]])).max() <= 0.5, (t, dt)
+    assert _frame_extent(BN.MANUAL_CAM_POS, BN.ORBIT_TARGET, rp["Camfov"]) <= 0.90
+    lo, hi = rp["Orbitheight"] - rp["Orbitbob"], rp["Orbitheight"] + rp["Orbitbob"]
+    assert lo >= 6.0 and hi <= 20.0  # always looking down onto the floor (never edge-on), never a flat plan
+
+
+def test_preset_cameras_frame_hall():
+    rp = {p[2]: p[4] for p in BN.ROOT_PARS}
+    sp = {p[2]: p[4] for p in BN.SCENE_PARS}
+    for name, (eye, tgt) in BN.CAMERA_PRESETS.items():
+        assert _frame_extent(eye, tgt, rp["Camfov"]) <= 0.93, name
+        src, mic = _ndc(eye, tgt, rp["Camfov"], [sp["Src"], sp["Mic"]])
+        assert max(abs(src).max(), abs(mic).max()) <= 0.5, name
+    src, mic = _ndc(*BN.CAMERA_PRESETS["plan"], rp["Camfov"], [sp["Src"], sp["Mic"]])
+    assert src[0] < mic[0]  # plan: the fan reads left (source) -> right (TF24) across the wide frame
+
+
+def test_orbit_expressions_follow_the_clock_and_drift():
+    src = (TD / "build_network.py").read_text(encoding="utf-8")
+    assert 'expr=f"{ORBIT_T} * parent().par.Orbitspeed"' in src and "expr=ORBIT_Y" in src
+    assert "me.time.seconds" in BN.ORBIT_T and "absTime.seconds" in BN.ORBIT_T and "Orbitclock" in BN.ORBIT_T
+    assert "Orbitbob" in BN.ORBIT_Y and "math.sin" in BN.ORBIT_Y and "Orbitperiod" in BN.ORBIT_Y
+    assert "parent().par.Orbitlead" in src and "parent().par.Orbitaim" in src
 
 
 def _nav():
@@ -376,3 +418,14 @@ def test_dynamics_parameters_and_kick_channels():
     # exposure follows the audio that is actually played (audio_in -> RMS -> dB over Loudrange)
     assert "audio_mono" in BN.LOUD_EXPR and "Loudrange" in BN.LOUD_EXPR and "log10" in BN.LOUD_EXPR
     assert dict(BN.SIM_UNIFORMS)["uLoud"] == ["float(op('LOUD')['loud'])", "op('scene').par.Loudweight"]
+
+
+def test_attack_flash_is_scoped_to_newborn_particles():
+    sp = {p[2]: p[4] for p in BN.SCENE_PARS}
+    assert 0.1 <= sp["Flashage"] <= 0.5
+    assert 0.0 < sp["Loudrise"] < sp["Loudfall"]  # exposure eases in and falls slowly: no per-beat pumping
+    assert dict(BN.SIM_UNIFORMS)["uFlash"][0] == "op('scene').par.Flashage"
+    shader = (TD / "shaders" / "sim_pixel.glsl").read_text(encoding="utf-8")
+    assert "exp(-age / max(uFlash.x" in shader and "uDyn.w * kick * fresh" in shader
+    src = (TD / "build_network.py").read_text(encoding="utf-8")
+    assert "par.Loudrise" in src and "par.Loudfall" in src

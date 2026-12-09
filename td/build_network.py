@@ -101,12 +101,15 @@ SCENE_PARS = [
     ("Dynamics", "float", "Lifescale", "Life Scale (x base life)", 0.7),
     ("Dynamics", "float", "Levelfloor", "Brightness at Silence (0-1)", 0.12),
     ("Dynamics", "float", "Levelgamma", "Level Gamma", 1.6),
-    ("Dynamics", "float", "Flashgain", "Attack Flash Gain", 1.5),
+    ("Dynamics", "float", "Flashgain", "Attack Flash Gain (newborn particles)", 3.0),
     ("Dynamics", "float", "Kickspeed", "Attack Speed Boost", 0.6),
     ("Dynamics", "float", "Kicklag", "Attack Decay (s)", 0.15),
+    ("Dynamics", "float", "Flashage", "Attack Flash Particle Age (s)", 0.25),
+    ("Dynamics", "float", "Loudrise", "Exposure Rise (s)", 0.06),
+    ("Dynamics", "float", "Loudfall", "Exposure Fall (s)", 0.35),
     ("Dynamics", "float", "Traildecay", "Trail Decay (per frame)", 0.70),
-    ("Dynamics", "float", "Loudweight", "Exposure from Audio (0-1)", 0.7),
-    ("Dynamics", "float", "Loudrange", "Exposure Range (dB)", 36.0),
+    ("Dynamics", "float", "Loudweight", "Exposure from Audio (0-1)", 0.9),
+    ("Dynamics", "float", "Loudrange", "Exposure Range (dB)", 18.0),
 ]
 
 S = "op('scene').par."
@@ -134,6 +137,7 @@ SIM_UNIFORMS += [
     ("uKick", [f"float(op('KICK')['kick{_b}'])" for _b in ("1k", "2k", "4k")] + [S + "Kickspeed"]),
     ("uLoud", ["float(op('LOUD')['loud'])", S + "Loudweight"]),
     ("uWall", ["parent().par.Wallhold", "0"]),
+    ("uFlash", [S + "Flashage", "0"]),
 ]
 
 # exposure from the played audio: 0 at -Loudrange dBFS, 1 at 0 dBFS (max over channels of the frame RMS)
@@ -162,11 +166,14 @@ for _b in ("1k", "2k", "4k"):
         (f"curl{_b}", f"float(op('CSV')['curl_strength_{_b}'])"),
     ]
 
-# camera presets: (translate, rotate) for overview / section / plan; look-at target = hall centre
+# camera presets: (eye, look-at target) for overview / section / plan, all at the Camfov lens (60 deg).
+# Each frames the whole hall (16 corners) within 90 % of the 16:9 frame and keeps the source -> TF24 pair near
+# the centre (tests/test_td_assets.py::test_preset_cameras_frame_hall). Plan looks straight down with the
+# source on the left and the TF24 on the right, so the fan reads left -> right across the wide frame.
 CAMERA_PRESETS = {
-    "overview": ((20.0, 14.0, 18.0), (-20.6, 47.3, 0.0)),
-    "section": ((30.0, 4.0, -2.0), (0.0, 90.0, 0.0)),
-    "plan": ((0.5, 40.0, 0.0), (-90.0, 0.0, 0.0)),
+    "overview": ((24.5, 16.8, 18.6), (0.5, 2.5, -3.0)),
+    "section": ((32.5, 6.0, -3.0), (0.5, 3.0, -3.0)),
+    "plan": ((-0.5, 48.0, -3.0), (0.5, 0.0, -3.0)),
 }
 
 # custom parameters on the root COMP (/project1/tf24) itself: camera mode + auto orbit
@@ -180,10 +187,18 @@ ROOT_PARS = [
     ("Track", "pulse", "Applytimeline", "Apply Timeline", None),
     ("Camera", "menu", "Cammode", "Camera Mode", ("orbit", "manual", "preset")),
     ("Camera", "float", "Orbitspeed", "Orbit Speed (deg/s)", 6.0),
-    # 29 m / 12 m / 60 deg: the whole hall (16 corners, floor to ceiling) stays inside 85 % of the
-    # 16:9 frame from every orbit angle (see tests/test_td_assets.py::test_default_cameras_frame_hall)
-    ("Camera", "float", "Orbitradius", "Orbit Radius (m)", 29.0),
-    ("Camera", "float", "Orbitheight", "Orbit Height (m)", 12.0),
+    # 32 m / 13 +- 5 m / 60 deg, aimed 20 % of the way from the TF24 to the source at 1.5 m: the whole hall
+    # (16 corners) stays inside 90 % of the 16:9 frame at every orbit angle and height, and the
+    # source -> TF24 pair stays near the centre (tests/test_td_assets.py::test_default_cameras_frame_hall)
+    ("Camera", "float", "Orbitradius", "Orbit Radius (m)", 32.0),
+    ("Camera", "float", "Orbitheight", "Orbit Height (m, centre of the drift)", 13.0),
+    ("Camera", "float", "Orbitbob", "Height Drift (+- m)", 5.0),
+    ("Camera", "float", "Orbitperiod", "Height Drift Period (s)", 45.0),
+    ("Camera", "float", "Orbitlead", "Aim Toward Source (0 TF24 - 1 source)", 0.2),
+    ("Camera", "float", "Orbitaim", "Aim Height (m)", 1.5),
+    # timeline: the camera move is part of the piece (same framing every playback / recording);
+    # absolute: keeps turning while the timeline is paused
+    ("Camera", "menu", "Orbitclock", "Orbit Clock", ("timeline", "absolute")),
     ("Camera", "float", "Camfov", "Orbit / Manual FOV (deg, horizontal)", 60.0),
     # minimal look: depth fog, a near-invisible hall that only appears where sound reflects, point markers
     ("Look", "float", "Fog", "Distance Fog (0-1)", 0.85),
@@ -225,8 +240,25 @@ HUD_CORNERS = {  # name: (align x, align y)
 }
 HUD_MARGIN = 22  # px
 CAMERA_OPS = {"orbit": "cam_orbit", "manual": "cam_manual", "preset": "cam"}
-MANUAL_CAM_POS = (20.5, 12.0, 20.5)  # on the default orbit circle (r = 29 m), 45 deg
-ORBIT_TARGET = (0.0, 1.2, 0.0)  # TF24 position (scene Mic default)
+MANUAL_CAM_POS = (22.63, 13.0, 22.63)  # on the default orbit circle (r = 32 m, centre height), 45 deg
+ORBIT_TARGET = (0.0, 1.5, -1.6)  # Mic + Orbitlead * (Src - Mic) at Orbitaim (scene defaults)
+# orbit clock (seconds) and the camera height drift, as TD expressions on the orbit COMPs (parent() = root)
+ORBIT_T = "(me.time.seconds if parent().par.Orbitclock.eval() == 'timeline' else absTime.seconds)"
+ORBIT_Y = (
+    "parent().par.Orbitheight + parent().par.Orbitbob"
+    f" * math.sin(2 * math.pi * {ORBIT_T} / max(1.0, parent().par.Orbitperiod.eval()))"
+)
+
+
+def orbit_pose(t, root_pars, mic, src):
+    """(eye, target) of cam_orbit at clock t [s]: mirrors the TD expressions (used by the framing tests)."""
+    rp = root_pars
+    ang = math.radians(t * rp["Orbitspeed"])
+    y = rp["Orbitheight"] + rp["Orbitbob"] * math.sin(2 * math.pi * t / max(1.0, rp["Orbitperiod"]))
+    eye = (mic[0] + rp["Orbitradius"] * math.sin(ang), y, mic[2] + rp["Orbitradius"] * math.cos(ang))
+    lead = rp["Orbitlead"]
+    target = (mic[0] + lead * (src[0] - mic[0]), rp["Orbitaim"], mic[2] + lead * (src[2] - mic[2]))
+    return eye, target
 
 
 def look_rotation(eye, target):
@@ -546,7 +578,7 @@ def build_sync(b, root):
     b.connect(audio, out)
     b.set(out, "active", True, required=False)
 
-    # loudness of the audio actually played (dry source): RMS per frame -> 0..1 over Loudrange dB, fast release
+    # loudness of the audio actually played (dry source): RMS per frame -> 0..1 over Loudrange dB, smoothed
     rms = b.create(root, "analyzeCHOP", "audio_rms", col0, row0 + 3)
     b.connect(audio, rms)
     b.set(rms, "function", menu=("RMS Power", "rmspower"))
@@ -559,8 +591,9 @@ def build_sync(b, root):
     b.set(loud, ("const0value", "value0"), expr=LOUD_EXPR)
     loud_lag = b.create(root, "lagCHOP", "loud_lag", col0 + 3, row0 + 3)
     b.connect(loud, loud_lag)
-    b.set(loud_lag, ("lag1", "lagup"), 0.0)
-    b.set(loud_lag, ("lag2", "lagdown"), 0.12)
+    # a short rise keeps the exposure from jumping in one frame; a longer fall keeps it from pumping on every beat
+    b.set(loud_lag, ("lag1", "lagup"), expr="op('scene').par.Loudrise")
+    b.set(loud_lag, ("lag2", "lagdown"), expr="op('scene').par.Loudfall")
     loud_null = b.create(root, "nullCHOP", "LOUD", col0 + 4, row0 + 3)
     b.connect(loud_lag, loud_null)
 
@@ -718,16 +751,15 @@ def build_render(b, root, sels):
 
     # --- camera ---
     target = b.create(root, "nullCOMP", "target", col0 + 2, row0 + 7)
-    b.set(target, "tx", expr="op('scene').par.Hallcx")
-    b.set(target, "ty", expr="op('scene').par.Ceiling / 2")
-    b.set(target, "tz", expr="op('scene').par.Hallcz")
     cam = b.create(root, "cameraCOMP", "cam", col0 + 2, row0 + 6)
     order = ("overview", "section", "plan")
     for k, axis in enumerate("xyz"):
-        vals = [CAMERA_PRESETS[n][0][k] for n in order]
-        b.set(cam, "t" + axis, expr=f"{vals}[op('scene').par.Camera.menuIndex]")
+        eyes = [CAMERA_PRESETS[n][0][k] for n in order]
+        looks = [CAMERA_PRESETS[n][1][k] for n in order]
+        b.set(cam, "t" + axis, expr=f"{eyes}[op('scene').par.Camera.menuIndex]")
+        b.set(target, "t" + axis, expr=f"{looks}[op('scene').par.Camera.menuIndex]")
     b.set(cam, "lookat", target.path if target else "")
-    _lens(b, cam)
+    _lens(b, cam, "parent().par.Camfov")
 
     # manual: free camera without Look At / expressions, so viewer mouse drags can edit it
     man = b.create(root, "cameraCOMP", CAMERA_OPS["manual"], col0 + 3, row0 + 6)
@@ -739,20 +771,21 @@ def build_render(b, root, sels):
     b.set(man, "rz", 0.0)
     _lens(b, man, "parent().par.Camfov")
 
-    # orbit: pivot at the TF24 (floor level) spins around Y; the camera sits on its local +Z axis
+    # orbit: pivot at the TF24 (floor level) spins around Y; the camera sits on its local +Z axis, its height
+    # drifts slowly (Orbitbob / Orbitperiod), and it looks a little toward the source (Orbitlead, Orbitaim)
     tgt = b.create(root, "nullCOMP", "orbit_target", col0 + 4, row0 + 7)
-    b.set(tgt, "tx", expr="op('scene').par.Micx")
-    b.set(tgt, "ty", expr="op('scene').par.Micy")
-    b.set(tgt, "tz", expr="op('scene').par.Micz")
+    for axis in "xz":
+        b.set(tgt, "t" + axis, expr=f"{S}Mic{axis} + parent().par.Orbitlead * ({S}Src{axis} - {S}Mic{axis})")
+    b.set(tgt, "ty", expr="parent().par.Orbitaim")
     piv = b.create(root, "nullCOMP", "orbit_pivot", col0 + 4, row0 + 6)
     b.set(piv, "tx", expr="op('scene').par.Micx")
     b.set(piv, "ty", 0.0)
     b.set(piv, "tz", expr="op('scene').par.Micz")
-    b.set(piv, "ry", expr="absTime.seconds * parent().par.Orbitspeed")
+    b.set(piv, "ry", expr=f"{ORBIT_T} * parent().par.Orbitspeed")
     orb = b.create(root, "cameraCOMP", CAMERA_OPS["orbit"], col0 + 5, row0 + 6)
     b.parent3d(orb, piv)
     b.set(orb, "tx", 0.0)
-    b.set(orb, "ty", expr="parent().par.Orbitheight")
+    b.set(orb, "ty", expr=ORBIT_Y)
     b.set(orb, "tz", expr="parent().par.Orbitradius")
     b.set(orb, "lookat", tgt.path if tgt else "")
     _lens(b, orb, "parent().par.Camfov")

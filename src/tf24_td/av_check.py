@@ -14,6 +14,8 @@ TouchDesigner から書き出した動画（音声付き）を ffmpeg でデコ�
 - loudness_corr       音量 [dB] と平均輝度の相関（遅延 ±MAX_LAG_S の最大値）
 - onset_corr          音量の立ち上がりと輝度の立ち上がりの相関（同上）
 - clip_p95_pct        白飛び率の 95 パーセンタイル
+- flicker_p99         1/30 秒あたりの平均輝度の上昇倍率 (L[t]+1)/(L[t-k]+1) の 99 パーセンタイル
+                      （画面全体が一斉に光るストロボ感。粒子が音源から湧き出すだけなら小さい）
 
 ffmpeg が必要（macOS: `brew install ffmpeg`）。
 """
@@ -38,12 +40,15 @@ MAX_LAG_S = 0.25  # 音と映像の相関を探す遅延範囲（映像が遅れ
 LOUD_QUIET_FRACTION = 0.2
 
 # (指標, 比較, 目標値)。"<=" は上限、">=" は下限
+FLICKER_LIMIT = 2.5  # p99 brightness rise within 1/30 s (movieout.2: whole hall strobing ~5x)
+FLICKER_WINDOW_S = 1.0 / 30.0
 TARGETS = {
     "lit_median_pct": ("<=", 25.0),
     "contrast_ratio": (">=", 2.0),
     "loudness_corr": (">=", 0.5),
     "onset_corr": (">=", 0.2),
     "clip_p95_pct": ("<=", 2.0),
+    "flicker_p99": ("<=", FLICKER_LIMIT),
 }
 
 
@@ -75,6 +80,14 @@ def frame_stats(gray: np.ndarray, audio: np.ndarray, fps: float, fs: int = AUDIO
     return FrameStats(fps, lit, luma, clip, audio_db)
 
 
+def flicker(luma: np.ndarray, fps: float) -> np.ndarray:
+    """Brightness rise over ~1/30 s per frame: (L[t] + 1) / (L[t-k] + 1), k = round(fps / 30) (>= 1)."""
+    k = max(1, int(round(FLICKER_WINDOW_S * fps)))
+    if luma.size <= k:
+        return np.ones(0)
+    return (luma[k:] + 1.0) / (luma[:-k] + 1.0)
+
+
 def _corr(x: np.ndarray, y: np.ndarray) -> float:
     if x.size < 3 or np.std(x) < 1e-12 or np.std(y) < 1e-12:
         return 0.0
@@ -103,6 +116,7 @@ def evaluate(s: FrameStats) -> dict[str, float]:
     order = np.argsort(s.audio_db)
     k = max(1, int(len(order) * LOUD_QUIET_FRACTION))
     quiet, loud = s.luma[order[:k]].mean(), s.luma[order[-k:]].mean()
+    fl = flicker(s.luma, s.fps)
     return {
         "frames": float(s.luma.size),
         "fps": float(s.fps),
@@ -116,6 +130,7 @@ def evaluate(s: FrameStats) -> dict[str, float]:
         "onset_corr": on_c,
         "onset_lag_ms": on_lag / s.fps * 1000.0,
         "clip_p95_pct": float(np.percentile(s.clip_pct, 95)),
+        "flicker_p99": float(np.percentile(fl, 99)) if fl.size else 1.0,
     }
 
 
@@ -188,6 +203,7 @@ def format_report(name: str, metrics: dict[str, float], ok: dict[str, bool]) -> 
         "loudness_corr": ("音量追従 (相関)", ""),
         "onset_corr": ("アタック追従 (相関)", ""),
         "clip_p95_pct": ("白飛び (p95)", "%"),
+        "flicker_p99": ("ストロボ感 (p99 上昇倍率)", "x"),
     }
     for key, (label, unit) in labels.items():
         op, limit = TARGETS[key]
