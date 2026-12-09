@@ -12,7 +12,8 @@
 
 uniform sampler2D sHit;
 uniform float uHitA;      // Wallglow: brightness of a fresh hit
-uniform vec2  uStroke;    // x Wallstroke: stroke length [m] at full energy; y Floorglow: floor / ceiling weight (walls = 1)
+uniform vec3  uStroke;    // x Wallstroke: stroke length [m] at full energy; y Floorglow: floor / ceiling weight (walls = 1);
+                          // z Grazefade: floor / ceiling strokes fade out when seen closer to edge-on than this |cos|
 uniform vec4  uHall;      // x,y = hall centre (X, Z); z = half width R; w = diagonal wall distance (R + a) / sqrt(2)
 uniform float uCeil;      // ceiling height [m]
 
@@ -80,6 +81,11 @@ void main() {
     if (a <= 0.002) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);   // no recent hit: push outside the clip volume
     }
+    // floor / ceiling seen nearly edge-on (low camera): every stroke would pile up on one line -> a bright band.
+    // Fade them by how squarely the camera sees the plane (walls keep their strokes: they draw the outline).
+    vec3 eye = uTDMats[TDCameraIndex()].camInverse[3].xyz;
+    float facing = abs(normalize(eye - wp).y);
+    a *= mix(smoothstep(0.25 * uStroke.z, uStroke.z, facing), 1.0, st.w);
     float taper = 1.0 - 2.0 * abs(P.x);           // 1 in the middle, 0 at both ends
     oVert.color = vec4(1.0, 1.0, 1.0, a * taper * fogFactor(vec4(wp, 1.0)));
 }

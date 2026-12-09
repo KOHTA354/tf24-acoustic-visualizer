@@ -33,6 +33,9 @@ uniform vec4  uKick;     // xyz attack kick 0..1 (1k, 2k, 4k: emission minus its
 uniform vec2  uLoud;     // x loudness of the audio being played 0..1, y how much it drives exposure 0..1
 uniform vec2  uFlash;    // x attack flash age [s]: only particles born within ~this time flash (no whole-hall strobe)
 uniform vec2  uWall;     // x wall-hit hold time [s] (glow decay), y unused
+uniform vec4  uWarm;     // x Prewarm on the first timeline frame (0 otherwise): dead particles start pre-aged, so
+                         // playback (and every loop) opens on a filled hall instead of an empty one;
+                         // yzw = the track's mean emission (1k, 2k, 4k): the first CSV rows are still ~0
 
 layout(location = 0) out vec4 fragColor[TD_NUM_COLOR_BUFFERS];
 
@@ -111,8 +114,12 @@ void main() {
     uint seed = pcg(id ^ pcg(uint(uFrame) + 2654435769u));
 
     // ---------- spawn: dead particles respawn with probability ∝ emission ----------
+    // warm start: with spawn rate q = emission * rate [1/s] and life L, the steady state has q L / (1 + q L) of the
+    // particles alive at uniformly spread ages; revive that share now and fly them ballistically (drag, no curl)
+    float qL = pick(uWarm.yzw, band) * uSpawn.x * life;
+    bool warm = !alive && uWarm.x > 0.0;
     if (!alive) {
-        float pSpawn = clamp(pick(uEmit, band) * uSpawn.x * uDt, 0.0, 1.0);
+        float pSpawn = warm ? uWarm.x * qL / (1.0 + qL) : clamp(pick(uEmit, band) * uSpawn.x * uDt, 0.0, 1.0);
         if (rnd(seed) < pSpawn) {
             vec3 axis = normalize(uMic - uSrc);
             vec3 t1 = normalize(abs(axis.y) < 0.99 ? cross(axis, vec3(0.0, 1.0, 0.0)) : cross(axis, vec3(1.0, 0.0, 0.0)));
@@ -124,9 +131,16 @@ void main() {
             vec3 j = vec3(rnd(seed + 31u), rnd(seed + 37u), rnd(seed + 41u)) * 2.0 - 1.0;
             p = uSrc + j * uSpawn.z;
             v = d * uMotion.x * spdK * (0.6 + 0.8 * pick(uMag, band)) * (1.0 + uKick.w * kick);  // attacks fly faster
+            if (warm) v = d * uMotion.x * spdK * (0.6 + 0.8 * pick(uWarm.yzw, band));
             age = 0.0;
             flash = 0.0;
             alive = true;
+            if (warm) {   // pre-aged: where a particle born `age` seconds ago would be (the walls below mirror it back)
+                age = rnd(seed + 67u) * life * 0.95;
+                float dragK = max(uMotion.y, 1e-3);
+                p += v * (1.0 - exp(-dragK * age)) / dragK;
+                v *= exp(-dragK * age);
+            }
         }
     }
 

@@ -91,8 +91,10 @@ def test_minimal_look_parameters():
 def test_wall_strokes_have_their_own_longer_afterglow():
     rp = {p[2]: p[4] for p in BN.ROOT_PARS}
     sp = {p[2]: p[4] for p in BN.SCENE_PARS}
-    assert rp["Wallafterglow"] > sp["Traildecay"] + 0.1  # outlives the particle trails
-    assert 0.0 < rp["Wallafterglow"] < 1.0 and 0.2 <= rp["Wallstroke"] <= 1.5
+    # the long afterglow is in world space (Wallhold, sim hit energy): strokes stay put on the walls while the
+    # camera orbits; the screen-space feedback stays short so it cannot smear them into blobs
+    assert rp["Wallhold"] >= 1.0 and rp["Wallafterglow"] <= sp["Traildecay"]
+    assert 0.0 <= rp["Wallafterglow"] < 1.0 and 0.2 <= rp["Wallstroke"] <= 1.5
     src = (TD / "build_network.py").read_text(encoding="utf-8")
     assert '"render_hits", hit_geos' in src and '(hit_geos if gname == "geo_hits" else geos)' in src
     assert 'expr="parent().par.Wallafterglow"' in src and 'menu=("Add", "add")' in src
@@ -103,6 +105,114 @@ def test_wall_strokes_have_their_own_longer_afterglow():
     sim = (TD / "shaders" / "sim_pixel.glsl").read_text(encoding="utf-8")
     normals = re.findall(r"if \(i == \d\) return (vec2\([^)]*\));", sim)
     assert normals == re.findall(r"if \(i == \d\) return (vec2\([^)]*\));", shader)  # same wall order as the sim
+
+
+class _Num(float):
+    """A TD numeric parameter stand-in: usable in arithmetic and as par.eval()."""
+
+    def eval(self):
+        return float(self)
+
+
+class _Menu(str):
+    def eval(self):
+        return str(self)
+
+
+def _eval_td(expr, t, rp, end_frame):
+    """Evaluate one of our camera TD expressions with stand-ins for parent().par and me.time."""
+    import math
+    import types
+
+    par = types.SimpleNamespace(
+        **{k: _Menu(v[0]) if isinstance(v, tuple) else _Num(v) for k, v in rp.items() if k.startswith("Orbit")}
+    )
+    time = types.SimpleNamespace(seconds=t, start=1, end=end_frame, rate=60)
+    env = {"math": math, "parent": lambda: types.SimpleNamespace(par=par), "me": types.SimpleNamespace(time=time)}
+    return eval(expr, env)  # noqa: S307 - our own expression text
+
+
+def test_camera_expressions_match_orbit_pose():
+    """The TD expressions (pivot angle, height, radius, drift) give exactly the pose the framing tests check."""
+    import math
+
+    import numpy as np
+
+    rp = {p[2]: p[4] for p in BN.ROOT_PARS}
+    sp = {p[2]: p[4] for p in BN.SCENE_PARS}
+    mic = sp["Mic"]
+    for end_frame in (2037, 60 * 180):
+        track_s = end_frame / 60
+        for t in (0.0, 5.3, 17.0, 33.9, 101.2):
+            ang = math.radians(_eval_td(BN.ORBIT_A, t, rp, end_frame))
+            local = np.array(
+                [
+                    _eval_td(BN.drift_expr("x"), t, rp, end_frame),
+                    _eval_td(f"{BN.ORBIT_Y} + {BN.drift_expr('y')}", t, rp, end_frame),
+                    _eval_td(f"{BN.ORBIT_R} + {BN.drift_expr('z')}", t, rp, end_frame),
+                ]
+            )
+            eye = (
+                mic[0] + local[0] * math.cos(ang) + local[2] * math.sin(ang),
+                local[1],
+                mic[2] - local[0] * math.sin(ang) + local[2] * math.cos(ang),
+            )
+            want = BN.orbit_pose(t, rp, mic, sp["Src"], track_s)[0]
+            assert eye == pytest.approx(want, abs=1e-9), (end_frame, t)
+
+
+def test_height_cycle_fits_the_track():
+    rp = {p[2]: p[4] for p in BN.ROOT_PARS}
+    sp = {p[2]: p[4] for p in BN.SCENE_PARS}
+    assert rp["Orbitfit"][0] == "fit"
+    assert BN.height_period(rp, 33.95) == pytest.approx(33.95)  # short track: one full low <-> high cycle
+    assert BN.height_period(rp, 180.0) == pytest.approx(180.0 / 4)  # whole cycles close to Orbitperiod (40 s)
+    assert BN.height_period(dict(rp, Orbitfit=("free", "fit")), 33.95) == rp["Orbitperiod"]
+    for track_s in (33.95, 180.0):
+        top = rp["Orbitheight"] + rp["Orbitbob"]
+        still = dict(rp, Orbitdrift=0.0)
+        start = BN.orbit_pose(0.0, still, sp["Mic"], sp["Src"], track_s)[0][1]
+        end = BN.orbit_pose(track_s, still, sp["Mic"], sp["Src"], track_s)[0][1]
+        assert start == pytest.approx(top) and end == pytest.approx(top)  # opens and ends on the overview
+    still = dict(rp, Orbitdrift=0.0)
+    low = BN.orbit_pose(33.95 / 2, still, sp["Mic"], sp["Src"], 33.95)[0][1]
+    assert low == pytest.approx(rp["Orbitheight"] - rp["Orbitbob"])  # the low oblique view half way
+
+
+def test_playback_opens_on_a_warm_hall():
+    sp = {p[2]: p[4] for p in BN.SCENE_PARS}
+    assert sp["Prewarm"] == 1.0
+    warm = dict(BN.SIM_UNIFORMS)["uWarm"]
+    assert "Prewarm" in warm[0] and "me.time.frame < 1.5" in warm[0]  # first timeline frame only (start and loops)
+    # the first CSV rows have ~0 emission (the smoothing starts from 0): warm up to the track's mean instead
+    assert [w.count("emission_" + b) for w, b in zip(warm[1:], ("1k", "2k", "4k"), strict=True)] == [2, 2, 2]
+    assert all("numSamples" in w and "me.time.frame < 1.5" in w for w in warm[1:])
+    sim = (TD / "shaders" / "sim_pixel.glsl").read_text(encoding="utf-8")
+    assert "uniform vec4  uWarm;" in sim and "pick(uWarm.yzw, band) * uSpawn.x * life" in sim
+    assert "qL / (1.0 + qL)" in sim  # steady-state share of live particles
+    assert "age = rnd(seed + 67u) * life * 0.95;" in sim and "(1.0 - exp(-dragK * age)) / dragK" in sim
+
+
+def test_post_keeps_strokes_crisp_and_the_source_marker_readable():
+    rp = {p[2]: p[4] for p in BN.ROOT_PARS}
+    src = (TD / "build_network.py").read_text(encoding="utf-8")
+    assert '"bloom_plus_hits"' in src and "trail_plus_hits" not in src  # strokes join after the bloom
+    assert BN.MARK_GEOS == ("geo_src",) and '"render_marks", mark_geos' in src
+    assert 'menu=("Subtract", "subtract")' in src and 0.0 < rp["Markeroutline"] <= 1.0
+    assert '_top_format(b, cut, "8-bit fixed (RGBA)")' in src  # clamp at 0 so the marker shows on its dark ring
+    hits = (TD / "shaders" / "hits_vertex.glsl").read_text(encoding="utf-8")
+    assert "uniform vec3  uStroke;" in hits and "smoothstep(0.25 * uStroke.z, uStroke.z, facing)" in hits
+    assert 0.1 <= rp["Grazefade"] <= 0.6
+
+
+def test_hud_and_flash_are_toned_down():
+    rp = {p[2]: p[4] for p in BN.ROOT_PARS}
+    sp = {p[2]: p[4] for p in BN.SCENE_PARS}
+    assert 0.15 <= rp["Hudbright"] <= 0.25  # ~40-60 / 255: quieter than the scene, still readable
+    assert sp["Flashgain"] == 3.7
+    # the whole-hall exposure eases in over ~0.15 s (kick drums no longer strobe the hall); the flow particles are
+    # lifted to keep the overall brightness
+    assert sp["Loudrise"] >= 0.12 and rp["Flowgain"] >= 2.0
 
 
 def test_height_fog_darkens_toward_the_floor():
@@ -124,7 +234,7 @@ def test_flow_gain_brightens_only_the_flow_particles():
     hits = (TD / "shaders" / "hits_vertex.glsl").read_text(encoding="utf-8")
     assert "uFlow" not in hits  # wall strokes keep their own brightness (Wallglow)
     # the wall stroke look approved in edaa67f stays as it was
-    assert (rp["Wallglow"], rp["Floorglow"], rp["Wallafterglow"], rp["Wallhold"]) == (0.6, 0.3, 0.94, 0.75)
+    assert (rp["Wallglow"], rp["Floorglow"]) == (0.6, 0.3)
 
 
 def test_base_level_is_lifted():
@@ -401,7 +511,7 @@ def test_orbit_expressions_follow_the_clock_and_drift():
     assert "Orbitease" in BN.ORBIT_A and "Orbitbreath" in BN.ORBIT_R
     assert "parent().par.Orbitdrift" in BN.drift_expr("x") and ORBIT_T_IN(BN.drift_expr("y"))
     assert "me.time.seconds" in BN.ORBIT_T and "absTime.seconds" in BN.ORBIT_T and "Orbitclock" in BN.ORBIT_T
-    assert "Orbitbob" in BN.ORBIT_Y and "math.sin" in BN.ORBIT_Y and "Orbitperiod" in BN.ORBIT_Y
+    assert "Orbitbob" in BN.ORBIT_Y and "math.cos" in BN.ORBIT_Y and BN.ORBIT_PERIOD in BN.ORBIT_Y
     assert "parent().par.Orbitlead" in src and "parent().par.Orbitaim" in src
 
 

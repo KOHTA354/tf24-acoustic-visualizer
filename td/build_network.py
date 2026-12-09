@@ -94,6 +94,8 @@ SCENE_PARS = [
     ("Spawn", "float", "Spawnrate", "Spawn Rate (1/s)", 0.3),
     ("Spawn", "float", "Cone", "Cone Half-Angle (deg)", 65.0),
     ("Spawn", "float", "Srcradius", "Source Radius (m)", 0.15),
+    # warm start on timeline frame 1: the hall opens (and every loop restarts) already filled at the steady state
+    ("Spawn", "float", "Prewarm", "Pre-roll Warm Start (0-1)", 1.0),
     ("Spawn", "float", "Streak", "Streak Time (s)", 0.04),
     ("Spawn", "pulse", "Resetsim", "Reset Simulation", None),
     ("Look", "menu", "Camera", "Camera", ("overview", "section", "plan")),
@@ -101,11 +103,11 @@ SCENE_PARS = [
     ("Dynamics", "float", "Lifescale", "Life Scale (x base life)", 0.7),
     ("Dynamics", "float", "Levelfloor", "Brightness at Silence (0-1)", 0.22),
     ("Dynamics", "float", "Levelgamma", "Level Gamma", 1.8),
-    ("Dynamics", "float", "Flashgain", "Attack Flash Gain (newborn particles)", 4.0),
+    ("Dynamics", "float", "Flashgain", "Attack Flash Gain (newborn particles)", 3.7),
     ("Dynamics", "float", "Kickspeed", "Attack Speed Boost", 0.6),
     ("Dynamics", "float", "Kicklag", "Attack Decay (s)", 0.15),
     ("Dynamics", "float", "Flashage", "Attack Flash Particle Age (s)", 0.25),
-    ("Dynamics", "float", "Loudrise", "Exposure Rise (s)", 0.06),
+    ("Dynamics", "float", "Loudrise", "Exposure Rise (s)", 0.15),
     ("Dynamics", "float", "Loudfall", "Exposure Fall (s)", 0.35),
     ("Dynamics", "float", "Traildecay", "Trail Decay (per frame)", 0.70),
     ("Dynamics", "float", "Loudweight", "Exposure from Audio (0-1)", 0.9),
@@ -113,6 +115,10 @@ SCENE_PARS = [
 ]
 
 S = "op('scene').par."
+WARM_EMIT = (
+    "(sum(op('csv_chop')['emission_{b}'].vals) / max(1, op('csv_chop').numSamples)"
+    " if me.time.frame < 1.5 and op('csv_chop')['emission_{b}'] is not None else 0.0)"
+)
 SIM_UNIFORMS = [
     ("uDt", [f"1/{FPS}"]),
     ("uFrame", ["absTime.frame"]),
@@ -137,6 +143,12 @@ SIM_UNIFORMS += [
     ("uKick", [f"float(op('KICK')['kick{_b}'])" for _b in ("1k", "2k", "4k")] + [S + "Kickspeed"]),
     ("uLoud", ["float(op('LOUD')['loud'])", S + "Loudweight"]),
     ("uWall", ["parent().par.Wallhold", "0"]),
+    # x: Prewarm on the first timeline frame only (start of playback and every loop); yzw: the track's mean
+    # emission per band (evaluated on that frame only). See the warm start in sim_pixel.glsl.
+    (
+        "uWarm",
+        [S + "Prewarm * (1.0 if me.time.frame < 1.5 else 0.0)"] + [WARM_EMIT.format(b=_b) for _b in ("1k", "2k", "4k")],
+    ),
     ("uFlash", [S + "Flashage", "0"]),
 ]
 
@@ -195,6 +207,9 @@ ROOT_PARS = [
     ("Camera", "float", "Orbitheight", "Orbit Height (m, centre of the drift)", 11.0),
     ("Camera", "float", "Orbitbob", "Height Drift (+- m)", 6.0),
     ("Camera", "float", "Orbitperiod", "Height Drift Period (s)", 40.0),
+    # fit: the period becomes track length / n (n = whole cycles closest to Orbitperiod, >= 1), so every track opens
+    # and ends on the overview (and loops seamlessly); free: Orbitperiod as is
+    ("Camera", "menu", "Orbitfit", "Height Cycle", ("fit", "free")),
     # radius breathing: closest while crossing the middle height, farthest at the low / high ends
     # (twice per height period), so near particles and walls slide against the fogged far side
     ("Camera", "float", "Orbitbreath", "Radius Breathing (+- m)", 2.0),
@@ -213,18 +228,24 @@ ROOT_PARS = [
     ("Look", "float", "Fog", "Distance Fog (0-1)", 0.85),
     ("Look", "float", "Hallbase", "Hall Line Base Alpha (0-1)", 0.07),
     # sound-flow particles / streaks only (the wall strokes have their own Wallglow)
-    ("Look", "float", "Flowgain", "Flow Particle Brightness (x)", 1.6),
+    ("Look", "float", "Flowgain", "Flow Particle Brightness (x)", 2.3),
     ("Look", "float", "Wallglow", "Wall Reflection Glow (0-1)", 0.6),
-    ("Look", "float", "Wallhold", "Wall Glow Hold (s)", 0.75),
+    # the stroke afterglow lives in world space (each stroke stays on its wall while the camera orbits)
+    ("Look", "float", "Wallhold", "Wall Glow Hold (s, world-space afterglow)", 1.2),
     ("Look", "float", "Wallstroke", "Wall Stroke Length (m)", 0.6),
     ("Look", "float", "Floorglow", "Floor / Ceiling Hit Weight (walls = 1)", 0.3),
-    ("Look", "float", "Wallafterglow", "Wall Afterglow (per frame, > Traildecay)", 0.94),
+    # floor / ceiling strokes fade out below this |cos| between the view ray and the plane normal (no edge-on band)
+    ("Look", "float", "Grazefade", "Floor / Ceiling Edge-on Fade (|cos|)", 0.35),
+    # dark ring around the source marker (drawn after the bloom) so it stays readable inside the bright fan
+    ("Look", "float", "Markeroutline", "Source Marker Dark Outline (0-1)", 0.8),
+    # screen-space feedback on top: kept short, a long one smears every stroke across the screen as the camera moves
+    ("Look", "float", "Wallafterglow", "Wall Screen Afterglow (per frame)", 0.5),
     ("Look", "float", "Heightfog", "Height Fog (0-1, darker toward the floor)", 0.35),
     ("Look", "float", "Heightfogh", "Height Fog Top (m)", 3.0),
     ("Look", "float", "Markers", "Markers / Reticle Brightness (0-1)", 0.6),
     ("Look", "float", "Sourceglow", "Source Marker Glow", 1.0),
     ("HUD", "toggle", "Hud", "Show Data HUD", True),
-    ("HUD", "float", "Hudbright", "HUD Brightness (0-1)", 0.42),
+    ("HUD", "float", "Hudbright", "HUD Brightness (0-1)", 0.2),
     ("HUD", "float", "Hudsize", "HUD Font Size (px)", 11.0),
 ]
 
@@ -251,6 +272,8 @@ LINE_GEOS = [
     ("geo_tf24", "markers_sop_py", f"parent().par.Markers * (0.3 + 0.7 * {KICK_MAX} ** 2)", 0.0),
     ("geo_reticle", "markers_sop_py", f"parent().par.Markers * (0.2 + 0.5 * {MAG_MAX})", 0.3),
 ]
+MARK_GEOS = ("geo_src",)  # rendered in render_marks (crisp, after the bloom, with a dark outline)
+MARK_HALO_PX = 3.0  # blur radius of the dark outline [px]
 HUD_CORNERS = {  # name: (align x, align y)
     "hud_tl": ("left", "top"),
     "hud_tr": ("right", "top"),
@@ -263,9 +286,16 @@ MANUAL_CAM_POS = (22.63, 11.0, 22.63)  # on the default orbit circle (r = 32 m, 
 ORBIT_TARGET = (0.0, 1.5, -1.6)  # Mic + Orbitlead * (Src - Mic) at Orbitaim (scene defaults)
 # orbit clock (seconds) and the camera height drift, as TD expressions on the orbit COMPs (parent() = root)
 ORBIT_T = "(me.time.seconds if parent().par.Orbitclock.eval() == 'timeline' else absTime.seconds)"
-_PHASE = f"(2 * math.pi * {ORBIT_T} / max(1.0, parent().par.Orbitperiod.eval()))"
-ORBIT_Y = f"parent().par.Orbitheight + parent().par.Orbitbob * math.sin({_PHASE})"
-ORBIT_R = f"parent().par.Orbitradius - parent().par.Orbitbreath * math.cos(2 * {_PHASE})"
+# track length [s] of the timeline (frame range start..end at the timeline rate)
+TRACK_S = "((me.time.end - me.time.start + 1) / me.time.rate)"
+ORBIT_PERIOD = (
+    f"({TRACK_S} / max(1, round({TRACK_S} / max(1.0, parent().par.Orbitperiod.eval())))"
+    " if parent().par.Orbitfit.eval() == 'fit' else max(1.0, parent().par.Orbitperiod.eval()))"
+)
+_PHASE = f"(2 * math.pi * {ORBIT_T} / {ORBIT_PERIOD})"
+# cos: the top (overview) at the start and the end of every cycle, the low oblique view half way
+ORBIT_Y = f"parent().par.Orbitheight + parent().par.Orbitbob * math.cos({_PHASE})"
+ORBIT_R = f"parent().par.Orbitradius + parent().par.Orbitbreath * math.cos(2 * {_PHASE})"
 # eased orbit angle [deg]: a = s + (e / 4) sin(4 s), s = t * Orbitspeed -> da/ds = 1 + e cos(4 s)
 ORBIT_A = (
     f"({ORBIT_T} * parent().par.Orbitspeed + parent().par.Orbitease / 4 * 180 / math.pi"
@@ -292,7 +322,15 @@ def drift_expr(axis, scale=1.0, shift=0.0):
     return f"{scale} * parent().par.Orbitdrift * ({terms})"
 
 
-def orbit_pose(t, root_pars, mic, src):
+def height_period(root_pars, track_s=None):
+    """Effective height-cycle period [s] (mirrors ORBIT_PERIOD): whole cycles per track when Orbitfit = fit."""
+    period = max(1.0, root_pars["Orbitperiod"])
+    if track_s is None or root_pars.get("Orbitfit", ("fit",))[0] != "fit":
+        return period
+    return track_s / max(1, round(track_s / period))
+
+
+def orbit_pose(t, root_pars, mic, src, track_s=None):
     """(eye, target) of cam_orbit at clock t [s]: mirrors the TD expressions (used by the framing tests).
 
     The pivot at the TF24 (floor level) turns by the eased angle; the camera sits on the pivot's local +Z at the
@@ -300,9 +338,9 @@ def orbit_pose(t, root_pars, mic, src):
     rp = root_pars
     s = math.radians(t * rp["Orbitspeed"])
     ang = s + rp["Orbitease"] / 4 * math.sin(4 * s)
-    ph = 2 * math.pi * t / max(1.0, rp["Orbitperiod"])
-    y = rp["Orbitheight"] + rp["Orbitbob"] * math.sin(ph)
-    r = rp["Orbitradius"] - rp["Orbitbreath"] * math.cos(2 * ph)
+    ph = 2 * math.pi * t / height_period(rp, track_s)
+    y = rp["Orbitheight"] + rp["Orbitbob"] * math.cos(ph)
+    r = rp["Orbitradius"] + rp["Orbitbreath"] * math.cos(2 * ph)
     dx, dy, dz = (rp["Orbitdrift"] * _drift_value(a, t) for a in "xyz")
     lx, lz = dx, r + dz  # local -> world: rotation about +Y by ang
     eye = (mic[0] + lx * math.cos(ang) + lz * math.sin(ang), y + dy, mic[2] - lx * math.sin(ang) + lz * math.cos(ang))
@@ -748,9 +786,10 @@ def build_render(b, root, sels):
     col0, row0 = 5, 5
     # --- hall, floor grid, paths, markers, reticle (Script SOP + shared GLSL MAT lines with fog) ---
     geos = []
+    mark_geos = []  # the source marker: its own pass, composited after the bloom with a dark outline
     for i, (gname, cb, alpha_expr, fog) in enumerate(LINE_GEOS):
         g = _geo(b, root, gname, col0, row0 + i * 0.7)
-        geos.append(g)
+        (mark_geos if gname in MARK_GEOS else geos).append(g)
         if g is None:
             continue
         sop = b.create(g, "scriptSOP", gname.replace("geo_", "") + "_sop", 0, 0)
@@ -782,7 +821,7 @@ def build_render(b, root, sels):
                 (("sHit", "sel_hit"),),
                 [
                     ("uHitA", ["parent().par.Wallglow"]),
-                    ("uStroke", ["parent().par.Wallstroke", "parent().par.Floorglow"]),
+                    ("uStroke", ["parent().par.Wallstroke", "parent().par.Floorglow", "parent().par.Grazefade"]),
                     ("uHall", SIM_HALL["uHall"]),
                     ("uCeil", SIM_HALL["uCeil"]),
                 ],
@@ -876,7 +915,8 @@ def build_render(b, root, sels):
     render = _render_top(b, root, "render", geos, col0 + 3, row0)
     # wall-hit strokes in their own pass: build_post gives them a longer afterglow than the particle trails
     render_hits = _render_top(b, root, "render_hits", hit_geos, col0 + 3, row0 + 1)
-    return render, render_hits
+    render_marks = _render_top(b, root, "render_marks", mark_geos, col0 + 3, row0 + 2)
+    return render, render_hits, render_marks
 
 
 def _render_top(b, root, name, geos, col, row):
@@ -897,7 +937,7 @@ def _render_top(b, root, name, geos, col, row):
     return render
 
 
-def build_post(b, root, render, render_hits=None):
+def build_post(b, root, render, render_hits=None, render_marks=None):
     col0, row0 = 9, 5
     comp = b.create(root, "compositeTOP", "trail_max", col0, row0)
     trail = b.create(root, "nullTOP", "trail", col0 + 1, row0)
@@ -931,29 +971,61 @@ def build_post(b, root, render, render_hits=None):
         b.set(hcomp, "operand", menu=("Maximum", "max"))
         b.set(hdecay, ("brightness1", "brightness"), expr="parent().par.Wallafterglow")
         b.set(hdecay, "blacklevel", 0.002, required=False)
-        both = b.create(root, "compositeTOP", "trail_plus_hits", col0 + 1.5, row0 + 1)
-        b.connect(trail, both, 0)
-        b.connect(htrail, both, 1)
-        b.set(both, "operand", menu=("Add", "add"))
-        for o in (hcomp, htrail, hfb, hdecay, both):
+        for o in (hcomp, htrail, hfb, hdecay):
             _top_format(b, o, "16-bit float (RGBA)")
-        trail = both
 
     bloom = b.create(root, "bloomTOP", "bloom", col0 + 2, row0)
     grade = b.create(root, "levelTOP", "grade", col0 + 3, row0)
+    lit = trail
     if bloom is not None:
         b.connect(trail, bloom)
-        b.connect(bloom, grade)
         b.set(bloom, ("threshold", "bloomthreshold"), 0.8, required=False)
         b.set(bloom, ("bloomintensity", "intensity", "strength"), 0.25, required=False)
-    else:
-        b.connect(trail, grade)
+        lit = bloom
+    # the wall strokes join after the bloom, so they stay thin crisp lines instead of soft blobs
+    if render_hits is not None:
+        both = b.create(root, "compositeTOP", "bloom_plus_hits", col0 + 2.5, row0 + 1)
+        b.connect(lit, both, 0)
+        b.connect(htrail, both, 1)
+        b.set(both, "operand", menu=("Add", "add"))
+        _top_format(b, both, "16-bit float (RGBA)")
+        lit = both
+    b.connect(lit, grade)
     b.set(grade, ("gamma1", "gamma"), 0.9, required=False)
-    hud = build_hud(b, root, grade, col0 + 4, row0 + 2)
+    shown = build_marks(b, root, grade, render_marks, col0 + 3, row0 + 3)
+    hud = build_hud(b, root, shown, col0 + 4, row0 + 2)
     out = b.create(root, "nullTOP", "OUT", col0 + 4, row0)
     b.connect(hud if hud is not None else grade, out)
     build_manual_view(b, root, out, col0 + 4, row0 + 1.2)
     return out
+
+
+def build_marks(b, root, src, render_marks, col, row):
+    """Source marker over the graded image: src - Markeroutline * blur(marker) + marker (a dark ring around it)."""
+    if render_marks is None:
+        return src
+    halo = b.create(root, "blurTOP", "marks_halo", col, row)
+    gain = b.create(root, "levelTOP", "marks_halo_gain", col + 1, row)
+    cut = b.create(root, "compositeTOP", "marks_cut", col + 1, row + 1)
+    over = b.create(root, "compositeTOP", "marks_over", col + 2, row + 1)
+    b.connect(render_marks, halo)
+    b.set(halo, ("size", "filtersize"), MARK_HALO_PX, required=False)
+    b.connect(halo, gain)
+    # the thin lines blur to a faint smudge: lift it to a solid ring, then scale by Markeroutline
+    b.set(gain, ("brightness1", "brightness"), expr="6.0 * parent().par.Markeroutline")
+    b.set(gain, ("clamp", "clamphigh"), True, required=False)
+    b.connect(src, cut, 0)
+    b.connect(gain, cut, 1)
+    b.set(cut, "operand", menu=("Subtract", "subtract"))
+    b.connect(cut, over, 0)
+    b.connect(render_marks, over, 1)
+    b.set(over, "operand", menu=("Add", "add"))
+    for o in (halo, gain, over):
+        _top_format(b, o, "16-bit float (RGBA)")
+    # 8-bit fixed clamps the subtraction at 0 (float would go negative and swallow the marker added back on top);
+    # the graded image is final-range here, so nothing is lost
+    _top_format(b, cut, "8-bit fixed (RGBA)")
+    return over
 
 
 def build_hud(b, root, src, col, row):
@@ -1020,8 +1092,8 @@ def build():
     build_text_dats(b, root)
     build_sync(b, root)
     sels = build_sim(b, root)
-    render, render_hits = build_render(b, root, sels)
-    out = build_post(b, root, render, render_hits)
+    render, render_hits, render_marks = build_render(b, root, sels)
+    out = build_post(b, root, render, render_hits, render_marks)
 
     # timeline: 60 fps, range = CSV length
     n = 0
