@@ -8,6 +8,7 @@
 
 uniform sampler2D sCol;
 uniform sampler2D sStreak;
+uniform float uFlow;      // Flowgain: brightness of the sound-flow streaks (wall strokes are not affected)
 
 // distance fog: elements beyond the TF24 (seen from the camera) sink into the dark; height fog darkens the floor side.
 // uFog.xyz = TF24 position, uFog.w = amount 0..1; uFogR = depth range [m] (hall half width);
@@ -43,5 +44,5 @@ void main() {
     if (c.a <= 0.0 || s.w <= 0.0) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     }
-    oVert.color = vec4(c.rgb, c.a * clamp(1.0 + P.z, 0.0, 1.0) * fogFactor(vec4(wp, 1.0)));
+    oVert.color = vec4(c.rgb, c.a * uFlow * clamp(1.0 + P.z, 0.0, 1.0) * fogFactor(vec4(wp, 1.0)));
 }

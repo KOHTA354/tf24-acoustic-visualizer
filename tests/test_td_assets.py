@@ -58,8 +58,8 @@ def test_sim_uniforms_match_shader():
 def test_material_uniforms_match_shaders():
     fog = {n for n, _ in BN.FOG_UNIFORMS}
     expected = {  # shader -> samplers + uniforms the builder provides (Samplers / Vectors pages)
-        "points_vertex": {"sCol"} | fog,
-        "streaks_vertex": {"sCol", "sStreak"} | fog,
+        "points_vertex": {"sCol", "uFlow"} | fog,
+        "streaks_vertex": {"sCol", "sStreak", "uFlow"} | fog,
         "hits_vertex": {"sHit", "uHitA", "uStroke", "uHall", "uCeil"} | fog,
         "lines_vertex": {"uLine"} | fog,
     }
@@ -113,6 +113,18 @@ def test_height_fog_darkens_toward_the_floor():
         text = (TD / "shaders" / f"{shader}.glsl").read_text(encoding="utf-8")
         assert "1.0 - uFogH.x * (1.0 - smoothstep(0.0, max(uFogH.y, 1e-3), worldPos.y))" in text, shader
         assert "return depth * height;" in text, shader
+
+
+def test_flow_gain_brightens_only_the_flow_particles():
+    rp = {p[2]: p[4] for p in BN.ROOT_PARS}
+    assert 1.0 < rp["Flowgain"] <= 3.0
+    assert BN.FLOW_UNIFORM == ("uFlow", ["parent().par.Flowgain"])
+    for shader in ("points_vertex", "streaks_vertex"):
+        assert "c.a * uFlow" in (TD / "shaders" / f"{shader}.glsl").read_text(encoding="utf-8"), shader
+    hits = (TD / "shaders" / "hits_vertex.glsl").read_text(encoding="utf-8")
+    assert "uFlow" not in hits  # wall strokes keep their own brightness (Wallglow)
+    # the wall stroke look approved in edaa67f stays as it was
+    assert (rp["Wallglow"], rp["Floorglow"], rp["Wallafterglow"], rp["Wallhold"]) == (0.6, 0.3, 0.94, 0.75)
 
 
 def test_base_level_is_lifted():

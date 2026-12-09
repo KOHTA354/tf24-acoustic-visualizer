@@ -203,6 +203,8 @@ ROOT_PARS = [
     # minimal look: depth fog, a near-invisible hall that only appears where sound reflects, point markers
     ("Look", "float", "Fog", "Distance Fog (0-1)", 0.85),
     ("Look", "float", "Hallbase", "Hall Line Base Alpha (0-1)", 0.07),
+    # sound-flow particles / streaks only (the wall strokes have their own Wallglow)
+    ("Look", "float", "Flowgain", "Flow Particle Brightness (x)", 1.6),
     ("Look", "float", "Wallglow", "Wall Reflection Glow (0-1)", 0.6),
     ("Look", "float", "Wallhold", "Wall Glow Hold (s)", 0.75),
     ("Look", "float", "Wallstroke", "Wall Stroke Length (m)", 0.6),
@@ -223,6 +225,7 @@ FOG_UNIFORMS = [
     ("uFogR", [S + "Hallr"]),
     ("uFogH", ["parent().par.Heightfog", "parent().par.Heightfogh"]),
 ]
+FLOW_UNIFORM = ("uFlow", ["parent().par.Flowgain"])  # points / streaks materials only
 SIM_HALL = dict(SIM_UNIFORMS)  # uHall / uCeil, shared with the wall-stroke shader
 KICK_MAX = "max(" + ", ".join(f"float(op('KICK')['kick{_b}'])" for _b in ("1k", "2k", "4k")) + ")"
 # 0.2 at silence -> 1.0 at full loudness or on a strong attack (squared: stays dark until the music is clearly on)
@@ -720,8 +723,14 @@ def build_render(b, root, sels):
     hit_geos = []
     for i, (gname, vdat, inst, samplers, extra) in enumerate(
         (
-            ("geo_points", "points_vertex", "sel_pos", (("sCol", "sel_col"),), []),
-            ("geo_streaks", "streaks_vertex", "sel_pos", (("sCol", "sel_col"), ("sStreak", "sel_streak")), []),
+            ("geo_points", "points_vertex", "sel_pos", (("sCol", "sel_col"),), [FLOW_UNIFORM]),
+            (
+                "geo_streaks",
+                "streaks_vertex",
+                "sel_pos",
+                (("sCol", "sel_col"), ("sStreak", "sel_streak")),
+                [FLOW_UNIFORM],
+            ),
             (
                 "geo_hits",
                 "hits_vertex",
