@@ -57,6 +57,7 @@ SCRIPT_FILES = {
     "track_parexec": "scripts/track_parexec.py",
     "cook_driver": "scripts/cook_driver.py",
     "manual_nav": "scripts/manual_nav.py",
+    "hud": "scripts/hud.py",
 }
 # DAT type per script (default: Text DAT)
 DAT_TYPES = {
@@ -69,6 +70,8 @@ SHADER_FILES = {
     "points_vertex": "shaders/points_vertex.glsl",
     "streaks_vertex": "shaders/streaks_vertex.glsl",
     "particle_pixel": "shaders/particle_pixel.glsl",
+    "hits_vertex": "shaders/hits_vertex.glsl",
+    "lines_vertex": "shaders/lines_vertex.glsl",
 }
 
 # (page, kind, name, label, default). kind: float | int | str | file | xyz | pulse | menu
@@ -130,6 +133,7 @@ SIM_UNIFORMS += [
     ("uDyn", [S + "Lifescale", S + "Levelfloor", S + "Levelgamma", S + "Flashgain"]),
     ("uKick", [f"float(op('KICK')['kick{_b}'])" for _b in ("1k", "2k", "4k")] + [S + "Kickspeed"]),
     ("uLoud", ["float(op('LOUD')['loud'])", S + "Loudweight"]),
+    ("uWall", ["parent().par.Wallhold", "0"]),
 ]
 
 # exposure from the played audio: 0 at -Loudrange dBFS, 1 at 0 dBFS (max over channels of the frame RMS)
@@ -181,7 +185,41 @@ ROOT_PARS = [
     ("Camera", "float", "Orbitradius", "Orbit Radius (m)", 29.0),
     ("Camera", "float", "Orbitheight", "Orbit Height (m)", 12.0),
     ("Camera", "float", "Camfov", "Orbit / Manual FOV (deg, horizontal)", 60.0),
+    # minimal look: depth fog, a near-invisible hall that only appears where sound reflects, point markers
+    ("Look", "float", "Fog", "Distance Fog (0-1)", 0.85),
+    ("Look", "float", "Hallbase", "Hall Line Base Alpha (0-1)", 0.07),
+    ("Look", "float", "Wallglow", "Wall Reflection Glow (0-1)", 0.35),
+    ("Look", "float", "Wallhold", "Wall Glow Hold (s)", 0.9),
+    ("Look", "float", "Markers", "Markers / Reticle Brightness (0-1)", 0.6),
+    ("HUD", "toggle", "Hud", "Show Data HUD", True),
+    ("HUD", "float", "Hudbright", "HUD Brightness (0-1)", 0.42),
+    ("HUD", "float", "Hudsize", "HUD Font Size (px)", 11.0),
 ]
+
+# fog uniforms shared by every GLSL MAT (see fogFactor() in the vertex shaders)
+FOG_UNIFORMS = [
+    ("uFog", [S + "Micx", S + "Micy", S + "Micz", "parent().par.Fog"]),
+    ("uFogR", [S + "Hallr"]),
+]
+KICK_MAX = "max(" + ", ".join(f"float(op('KICK')['kick{_b}'])" for _b in ("1k", "2k", "4k")) + ")"
+MAG_MAX = "max(" + ", ".join(f"float(op('CTRL')['mag{_b}'])" for _b in ("1k", "2k", "4k")) + ")"
+# line geometry: (geo, Script SOP callbacks, alpha expression, fog amount)
+LINE_GEOS = [
+    ("geo_room", "hall_sop_py", "parent().par.Hallbase", 1.0),
+    ("geo_floor", "floor_grid_sop_py", "parent().par.Hallbase * 0.5", 1.0),
+    ("geo_paths", "markers_sop_py", "parent().par.Hallbase * 0.6", 1.0),
+    ("geo_src", "markers_sop_py", "parent().par.Markers * 0.6", 0.3),
+    # the TF24 marker flashes sharply when the direct sound arrives (attack kick, squared = short and sharp)
+    ("geo_tf24", "markers_sop_py", f"parent().par.Markers * (0.3 + 0.7 * {KICK_MAX} ** 2)", 0.0),
+    ("geo_reticle", "markers_sop_py", f"parent().par.Markers * (0.2 + 0.5 * {MAG_MAX})", 0.3),
+]
+HUD_CORNERS = {  # name: (align x, align y)
+    "hud_tl": ("left", "top"),
+    "hud_tr": ("right", "top"),
+    "hud_bl": ("left", "bottom"),
+    "hud_br": ("right", "bottom"),
+}
+HUD_MARGIN = 22  # px
 CAMERA_OPS = {"orbit": "cam_orbit", "manual": "cam_manual", "preset": "cam"}
 MANUAL_CAM_POS = (20.5, 12.0, 20.5)  # on the default orbit circle (r = 29 m), 45 deg
 ORBIT_TARGET = (0.0, 1.2, 0.0)  # TF24 position (scene Mic default)
@@ -396,6 +434,10 @@ def add_custom_pars(comp, spec):
             for p, v in zip(grp, default, strict=True):
                 p.default = v
                 p.val = v
+        elif kind == "toggle":
+            p = pg.appendToggle(name, label=label)[0]
+            p.default = default
+            p.val = default
         elif kind == "pulse":
             pg.appendPulse(name, label=label)
         elif kind == "menu":
@@ -527,7 +569,7 @@ def build_sim(b, root):
     col0, row0 = 0, 5
     w, h = SIM_RESOLUTION
     inits = {}
-    for i, name in enumerate(("pos_init", "vel_init")):
+    for i, name in enumerate(("pos_init", "vel_init", "hit_init")):
         c = b.create(root, "constantTOP", name, col0, row0 + i)
         b.set(c, "outputresolution", menu=("Custom Resolution", "custom"))
         b.set(c, "resolutionw", w)
@@ -539,7 +581,7 @@ def build_sim(b, root):
 
     sim = b.create(root, "glslTOP", "sim", col0 + 2, row0)
     fbs = {}
-    pairs = (("fb_pos", "sel_pos", "pos_init"), ("fb_vel", "sel_vel", "vel_init"))
+    pairs = (("fb_pos", "sel_pos", "pos_init"), ("fb_vel", "sel_vel", "vel_init"), ("fb_hit", "sel_hit", "hit_init"))
     for i, (fb_name, sel_name, init) in enumerate(pairs):
         fb = b.create(root, "feedbackTOP", fb_name, col0 + 1, row0 + i)
         b.connect(inits[init], fb)
@@ -549,7 +591,7 @@ def build_sim(b, root):
     b.set(sim, ("pixeldat", "pdat"), root.op("sim_pixel").path)
     b.set(sim, "outputresolution", menu=("Use Input", "useinput"))
     _top_format(b, sim)
-    b.set(sim, ("numcolorbufs", "numcolorbuffers", "colorbuffers"), 4)
+    b.set(sim, ("numcolorbufs", "numcolorbuffers", "colorbuffers"), 5)
     if not b.seq_blocks(sim, ("vec", "uniform"), len(SIM_UNIFORMS)):
         b.issue(sim.path, "no 'vec' sequence; using fixed uniform slots")
     for i, (name, exprs) in enumerate(SIM_UNIFORMS):
@@ -558,7 +600,7 @@ def build_sim(b, root):
             b.set(sim, (f"vec{i}value{comp}", f"value{i}{comp}"), expr=ex)
 
     sels = {}
-    for i, name in enumerate(("sel_pos", "sel_vel", "sel_col", "sel_streak")):
+    for i, name in enumerate(("sel_pos", "sel_vel", "sel_col", "sel_streak", "sel_hit")):
         s = b.create(root, "renderselectTOP", name, col0 + 3, row0 + i)
         b.set(s, "top", sim.path)
         b.set(s, ("colorbufferindex", "colorbufindex", "colorbuffer", "index"), i)
@@ -576,6 +618,17 @@ def _lens(b, cam, fov=40.0):
         b.set(cam, "fov", fov, required=False)
     b.set(cam, "near", 0.1, required=False)
     b.set(cam, "far", 200.0, required=False)
+
+
+def _mat_uniforms(b, mat, uniforms):
+    """GLSL MAT Vectors page: one block per uniform (up to 4 expression components)."""
+    if mat is None:
+        return
+    b.seq_blocks(mat, ("vec", "uniform"), len(uniforms))
+    for i, (name, exprs) in enumerate(uniforms):
+        b.set(mat, (f"vec{i}name", f"uniname{i}"), name)
+        for comp, ex in zip("xyzw", exprs, strict=False):
+            b.set(mat, (f"vec{i}value{comp}", f"value{i}{comp}"), expr=ex)
 
 
 def _blend(b, mat, additive=True, depth=True):
@@ -602,42 +655,36 @@ def _flag(sop):
 
 def build_render(b, root, sels):
     col0, row0 = 5, 5
-    # --- hall, floor grid, markers, paths (Script SOP + Constant MAT lines) ---
-    lines = [
-        ("geo_room", "hall_sop_py", 0.35),
-        ("geo_floor", "floor_grid_sop_py", 0.08),
-        ("geo_markers", "markers_sop_py", 0.7),
-        ("geo_paths", "markers_sop_py", 0.15),
-    ]
+    # --- hall, floor grid, paths, markers, reticle (Script SOP + shared GLSL MAT lines with fog) ---
     geos = []
-    for i, (gname, cb, alpha) in enumerate(lines):
-        g = _geo(b, root, gname, col0, row0 + i)
+    for i, (gname, cb, alpha_expr, fog) in enumerate(LINE_GEOS):
+        g = _geo(b, root, gname, col0, row0 + i * 0.7)
         geos.append(g)
         if g is None:
             continue
         sop = b.create(g, "scriptSOP", gname.replace("geo_", "") + "_sop", 0, 0)
         b.set(sop, "callbacks", root.op(cb).path)
         _flag(sop)
-        mat = b.create(root, "constantMAT", "mat_" + gname.replace("geo_", ""), col0 + 1, row0 + i)
-        for par, v in (("colorr", 1.0), ("colorg", 1.0), ("colorb", 1.0), ("alpha", alpha)):
-            b.set(mat, par, v)
-        b.set(mat, "blending", True)
-        b.set(mat, ("srcblend", "srcblendfactor"), menu=("Source Alpha", "srcalpha"))
-        b.set(mat, ("destblend", "dstblend", "destblendfactor"), menu=("One",))
+        mat = b.create(root, "glslMAT", "mat_" + gname.replace("geo_", ""), col0 + 1, row0 + i * 0.7)
+        b.set(mat, ("vdat", "vertexdat"), root.op("lines_vertex").path)
+        b.set(mat, ("pdat", "pixeldat"), root.op("particle_pixel").path)
+        _mat_uniforms(b, mat, [("uLine", [alpha_expr, str(fog)])] + FOG_UNIFORMS)
+        _blend(b, mat, additive=True, depth=False)
         b.set(g, "material", mat.path if mat else "")
 
-    # --- particles: tiny spheres and streak lines, instanced from the simulation textures ---
-    for i, (gname, vdat, samplers) in enumerate(
+    # --- particles: tiny spheres, streak lines and wall-hit glow, instanced from the simulation textures ---
+    for i, (gname, vdat, inst, samplers, extra) in enumerate(
         (
-            ("geo_points", "points_vertex", (("sCol", "sel_col"),)),
-            ("geo_streaks", "streaks_vertex", (("sCol", "sel_col"), ("sStreak", "sel_streak"))),
+            ("geo_points", "points_vertex", "sel_pos", (("sCol", "sel_col"),), []),
+            ("geo_streaks", "streaks_vertex", "sel_pos", (("sCol", "sel_col"), ("sStreak", "sel_streak")), []),
+            ("geo_hits", "hits_vertex", "sel_hit", (("sHit", "sel_hit"),), [("uHitA", ["parent().par.Wallglow"])]),
         )
     ):
-        g = _geo(b, root, gname, col0, row0 + 4 + i)
+        g = _geo(b, root, gname, col0, row0 + 4.5 + i)
         geos.append(g)
         if g is None:
             continue
-        if gname == "geo_points":
+        if gname in ("geo_points", "geo_hits"):
             sop = b.create(g, "sphereSOP", "dot", 0, 0)
             for par in ("radx", "rady", "radz"):
                 b.set(sop, par, 0.008)  # radius in the SOP: the COMP transform would also scale positions
@@ -650,17 +697,18 @@ def build_render(b, root, sels):
             b.set(sop, ("points", "divisions"), 2, required=False)
         _flag(sop)
         b.set(g, "instancing", True)
-        b.set(g, ("instanceop", "instancetop", "instancechop"), sels["sel_pos"].path)
+        b.set(g, ("instanceop", "instancetop", "instancechop"), sels[inst].path)
         for par, ch in (("instancetx", "r"), ("instancety", "g"), ("instancetz", "b")):
             b.set(g, par, ch)
 
-        mat = b.create(root, "glslMAT", "mat_" + gname.replace("geo_", ""), col0 + 1, row0 + 4 + i)
+        mat = b.create(root, "glslMAT", "mat_" + gname.replace("geo_", ""), col0 + 1, row0 + 4.5 + i)
         b.set(mat, ("vdat", "vertexdat"), root.op(vdat).path)
         b.set(mat, ("pdat", "pixeldat"), root.op("particle_pixel").path)
         b.seq_blocks(mat, ("sampler",), len(samplers))
         for k, (uname, top) in enumerate(samplers):
             b.set(mat, (f"sampler{k}name",), uname)
             b.set(mat, (f"sampler{k}top", f"top{k}"), sels[top].path)
+        _mat_uniforms(b, mat, extra + FOG_UNIFORMS)
         _blend(b, mat, additive=True, depth=False)
         b.set(g, "material", mat.path if mat else "")
 
@@ -751,10 +799,38 @@ def build_post(b, root, render):
     else:
         b.connect(trail, grade)
     b.set(grade, ("gamma1", "gamma"), 0.9, required=False)
+    hud = build_hud(b, root, grade, col0 + 4, row0 + 2)
     out = b.create(root, "nullTOP", "OUT", col0 + 4, row0)
-    b.connect(grade, out)
+    b.connect(hud if hud is not None else grade, out)
     build_manual_view(b, root, out, col0 + 4, row0 + 1.2)
     return out
+
+
+def build_hud(b, root, src, col, row):
+    """Four tiny monospaced read-outs over the graded image (after the trails, so they never smear)."""
+    prev = src
+    for i, (name, (ax, ay)) in enumerate(HUD_CORNERS.items()):
+        t = b.create(root, "textTOP", name, col + i, row)
+        if t is None:
+            return None
+        b.connect(prev, t)
+        b.set(t, "text", name)
+        b.set(t, ("font", "fontfile"), "Menlo", required=False)
+        b.set(t, ("fontsizex", "fontsize"), expr="parent().par.Hudsize")
+        b.set(t, ("alignx", "horzalign"), menu=(ax.capitalize(), ax))
+        b.set(t, ("aligny", "vertalign"), menu=(ay.capitalize(), ay))
+        b.set(t, ("positionx", "posx"), HUD_MARGIN if ax == "left" else -HUD_MARGIN, required=False)
+        b.set(t, ("positiony", "posy"), -HUD_MARGIN * 0.8 if ay == "top" else HUD_MARGIN * 0.8, required=False)
+        for par in ("fontcolorr", "fontcolorg", "fontcolorb"):
+            b.set(t, par, expr="parent().par.Hudbright", required=False)
+        b.set(t, ("bgalpha", "bgcolora"), 0.0, required=False)
+        b.set(t, ("linespacing",), 4, required=False)
+        prev = t
+    sw = b.create(root, "switchTOP", "hud_switch", col + 4, row)
+    b.connect(src, sw, 0)
+    b.connect(prev, sw, 1)
+    b.set(sw, "index", expr="int(parent().par.Hud)")
+    return sw
 
 
 def build_manual_view(b, root, out, col, row):

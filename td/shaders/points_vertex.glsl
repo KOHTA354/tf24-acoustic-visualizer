@@ -6,6 +6,19 @@
 
 uniform sampler2D sCol;
 
+// distance fog: elements beyond the TF24 (seen from the camera) sink into the dark.
+// uFog.xyz = TF24 position, uFog.w = amount 0..1; uFogR = depth range [m] (hall half width)
+uniform vec4  uFog;
+uniform float uFogR;
+
+float fogFactor(vec4 worldPos) {
+    vec3 eye = uTDMats[TDCameraIndex()].camInverse[3].xyz;   // camera position in world space
+    float d  = distance(worldPos.xyz, eye);
+    float dc = distance(uFog.xyz, eye);
+    float t  = (d - dc) / max(uFogR, 1e-3);           // -1 near side of the hall, +1 far side
+    return 1.0 - uFog.w * smoothstep(-0.6, 1.0, t);
+}
+
 out Vertex {
     vec4 color;
 } oVert;
@@ -20,5 +33,5 @@ void main() {
     if (c.a <= 0.0) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0); // dead particle: push outside the clip volume
     }
-    oVert.color = c;
+    oVert.color = vec4(c.rgb, c.a * fogFactor(worldSpacePos));
 }

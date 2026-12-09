@@ -15,6 +15,9 @@ def onFrameStart(frame):
     nav = root.op("manual_nav")
     if nav is not None:
         nav.module.update(root)
+    hud = root.op("hud")
+    if hud is not None:
+        hud.module.update(root)
     for name in PULL:
         o = root.op(name)
         if o is not None:

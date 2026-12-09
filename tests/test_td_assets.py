@@ -54,11 +54,57 @@ def test_sim_uniforms_match_shader():
         assert len(exprs) == width[declared[name]], name
 
 
-def test_material_samplers_match_shaders():
-    pts = _uniforms((TD / "shaders" / "points_vertex.glsl").read_text(encoding="utf-8"))
-    stk = _uniforms((TD / "shaders" / "streaks_vertex.glsl").read_text(encoding="utf-8"))
-    assert pts == {"sCol": "sampler2D"}
-    assert stk == {"sCol": "sampler2D", "sStreak": "sampler2D"}
+def test_material_uniforms_match_shaders():
+    fog = {n for n, _ in BN.FOG_UNIFORMS}
+    expected = {  # shader -> samplers + uniforms the builder provides (Samplers / Vectors pages)
+        "points_vertex": {"sCol"} | fog,
+        "streaks_vertex": {"sCol", "sStreak"} | fog,
+        "hits_vertex": {"sHit", "uHitA"} | fog,
+        "lines_vertex": {"uLine"} | fog,
+    }
+    for shader, names in expected.items():
+        assert set(_uniforms((TD / "shaders" / f"{shader}.glsl").read_text(encoding="utf-8"))) == names, shader
+    src = (TD / "build_network.py").read_text(encoding="utf-8")
+    assert '("uHitA", ["parent().par.Wallglow"])' in src and '"lines_vertex"' in src
+    for shader in expected:  # every fog user computes the same depth fade
+        text = (TD / "shaders" / f"{shader}.glsl").read_text(encoding="utf-8")
+        assert "float fogFactor(vec4 worldPos)" in text
+        assert "TDWorldToCam" not in text  # not provided by TD 2025 (compile error); use uTDMats[].camInverse
+
+
+def test_minimal_look_parameters():
+    rp = {p[2]: p for p in BN.ROOT_PARS}
+    assert 0.05 <= rp["Hallbase"][4] <= 0.10  # architecture lines stay near-invisible
+    assert 0.0 < rp["Fog"][4] <= 1.0 and 0.0 < rp["Wallglow"][4] <= 1.0 and rp["Wallhold"][4] > 0.0
+    assert rp["Hud"][1] == "toggle" and rp["Hud"][4] is True
+    alphas = {g: a for g, _, a, _ in BN.LINE_GEOS}
+    assert alphas["geo_room"] == "parent().par.Hallbase"
+    assert "KICK" in alphas["geo_tf24"] and "** 2" in alphas["geo_tf24"]  # sharp flash on the direct sound
+    assert set(BN.HUD_CORNERS) == {"hud_tl", "hud_tr", "hud_bl", "hud_br"}
+    assert set(BN.HUD_CORNERS) == set(_load_script("hud").CORNERS)
+
+
+def test_hud_azimuth_elevation_follow_tf24_convention():
+    hud = _load_script("hud")
+    assert hud.az_el(1, 0, 0) == pytest.approx((0.0, 0.0))  # front
+    assert hud.az_el(0, 1, 0) == pytest.approx((90.0, 0.0))  # right = clockwise from above
+    assert hud.az_el(-1, 0, 0) == pytest.approx((180.0, 0.0))
+    assert hud.az_el(0, -1, 0) == pytest.approx((270.0, 0.0))  # left
+    assert hud.az_el(0, 0, 2)[1] == pytest.approx(90.0)  # up
+    assert hud.strongest({"1k": 0.2, "2k": 0.5, "4k": 0.9}) == "4k"
+    assert hud.strongest({"1k": 0.5, "2k": 0.5, "4k": 0.1}) == "2k"
+    text = hud.lines("forever_test", 1234.5, 75, 2037, "2k", 123.45, -12.3, 0.5, 12345)
+    assert text["hud_tr"].startswith("T 0001234.5 MS") and "AZ 123.5" in text["hud_bl"] and "EL -12.3" in text["hud_bl"]
+    assert text["hud_br"].endswith("0012345") and "FOREVER_TEST" in text["hud_tl"]
+
+
+def test_reticle_points_along_strongest_direction():
+    mk = _load_script("markers_sop")
+    assert mk.strongest_band({"1k": 0.1, "2k": 0.3, "4k": 0.8}) == "4k"
+    line, tick = mk.reticle((0.0, 1.2, 0.0), (0.0, 0.0, -2.0), 1.0)  # unnormalised input
+    assert line[0] == (0.0, 1.2, 0.0) and line[1] == pytest.approx((0.0, 1.2, -3.2))  # 0.8 + 2.4 * level
+    mid = [(a + b) / 2 for a, b in zip(*tick, strict=True)]
+    assert mid == pytest.approx(line[1])
 
 
 def test_ctrl_channels_cover_sim_uniforms_and_use_td_axes():

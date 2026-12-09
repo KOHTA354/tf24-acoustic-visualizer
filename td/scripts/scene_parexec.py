@@ -16,7 +16,7 @@ def onValueChange(par, prev):
 def onPulse(par):
     root = _root(par)
     if par.name == "Resetsim":
-        for name in ("fb_pos", "fb_vel"):
+        for name in ("fb_pos", "fb_vel", "fb_hit"):
             fb = root.op(name)
             if fb is not None and hasattr(fb.par, "resetpulse"):
                 fb.par.resetpulse.pulse()

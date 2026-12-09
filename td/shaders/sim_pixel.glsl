@@ -1,12 +1,14 @@
 // TF24 particle simulation — GLSL TOP pixel shader
 //
 // GLSL TOP settings (set by build_network.py):
-//   # of Color Buffers = 4, Pixel Format = 32-bit float (RGBA), Output Resolution = Use Input
+//   # of Color Buffers = 5, Pixel Format = 32-bit float (RGBA), Output Resolution = Use Input
 //   input 0: previous positions  (xyz = position [m, TD coords], w = 0 dead / 1 + age [s] alive)
 //   input 1: previous velocities (xyz = velocity [m/s], w = reflection flash 0..1)
+//   input 2: previous wall hits  (xyz = last reflection point [m], w = hit energy 0..1, decays over uWall.x s)
 // Outputs:
 //   fragColor[0] position, fragColor[1] velocity,
-//   fragColor[2] colour (rgb white, a = alpha), fragColor[3] streak (xyz = unit dir, w = length [m])
+//   fragColor[2] colour (rgb white, a = alpha), fragColor[3] streak (xyz = unit dir, w = length [m]),
+//   fragColor[4] wall hit (drawn by hits_vertex.glsl: the hall outline appears where sound reflects)
 //
 // No #version line: TouchDesigner adds it (Vulkan / MoltenVK on macOS).
 
@@ -29,6 +31,7 @@ uniform vec4  uSpawn;    // x spawn rate [1/s], y cone half-angle [deg], z sourc
 uniform vec4  uDyn;      // x life scale, y brightness floor at silence 0..1, z level gamma, w attack flash gain
 uniform vec4  uKick;     // xyz attack kick 0..1 (1k, 2k, 4k: emission minus its lagged copy), w kick speed boost
 uniform vec2  uLoud;     // x loudness of the audio being played 0..1, y how much it drives exposure 0..1
+uniform vec2  uWall;     // x wall-hit hold time [s] (glow decay), y unused
 
 layout(location = 0) out vec4 fragColor[TD_NUM_COLOR_BUFFERS];
 
@@ -102,6 +105,8 @@ void main() {
     bool alive = P.w > 0.5;
     float age = alive ? P.w - 1.0 : 0.0;
     float flash = V.w;
+    vec4 H = texelFetch(sTD2DInputs[2], px, 0);
+    H.w *= exp(-uDt / max(uWall.x, 1e-3));   // the reflection glow fades out when sound stops
     uint seed = pcg(id ^ pcg(uint(uFrame) + 2654435769u));
 
     // ---------- spawn: dead particles respawn with probability ∝ emission ----------
@@ -171,6 +176,9 @@ void main() {
                 if (dot(v, n) < 0.0) v = reflect(v, n);   // never scatter back into the wall
             }
             flash = 1.0;
+            // remember the reflection point; energy follows the band level and what the speakers play
+            float e = (0.35 + 0.65 * pick(uMag, band)) * mix(1.0 - uLoud.y, 1.0, uLoud.x);
+            H = vec4(p, max(H.w, clamp(e, 0.0, 1.0)));
         }
         flash *= exp(-uDt / 0.35);
         age += uDt;
@@ -198,4 +206,5 @@ void main() {
     fragColor[1] = TDOutputSwizzle(vec4(v, flash));
     fragColor[2] = TDOutputSwizzle(vec4(vec3(1.0), clamp(a, 0.0, 1.0)));
     fragColor[3] = TDOutputSwizzle(vec4(sp > 1e-5 ? v / sp : vec3(0.0, 0.0, 1.0), alive ? sp * uSpawn.w : 0.0));
+    fragColor[4] = TDOutputSwizzle(H);
 }

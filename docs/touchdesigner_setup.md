@@ -134,6 +134,10 @@ CSV を読む `csv_table` も Sync to File が On なので、パイプライン
 `Cammode` = **Orbit**（既定。TF24 を中心に自動周回）/ **Manual**（`manual_view` をマウスでドラッグ）/ **Preset**（`scene` の `Camera`）。
 周回は `Orbitspeed`（deg/s）・`Orbitradius`（m）・`Orbitheight`（m）・`Camfov`（画角）で調整する。詳細は §5-6。
 
+### 見た目・HUD（`/project1/tf24` の Look / HUD ページ）
+
+`Fog`（距離フォグ）、`Hallbase`（ホールの線の基本の明るさ）、`Wallglow` / `Wallhold`（壁反射の浮かび上がり）、`Markers`（音源・TF24・照準ライン）、`Hud` / `Hudbright` / `Hudsize`（四隅のデータ表示）。詳細は §5-3b。
+
 ### `scene` コンポーネントで操作するもの
 
 | ページ | パラメータ |
@@ -327,22 +331,23 @@ XYZ 型は内部名が `Srcx`, `Srcy`, `Srcz` のように展開される。
 ```
 [Constant TOP: pos_init] ─► [Feedback TOP: fb_pos  (Target TOP = sel_pos)] ─► input 0 ┐
 [Constant TOP: vel_init] ─► [Feedback TOP: fb_vel  (Target TOP = sel_vel)] ─► input 1 ┤
+[Constant TOP: hit_init] ─► [Feedback TOP: fb_hit  (Target TOP = sel_hit)] ─► input 2 ┤
                                                                                       ▼
-                                                             [GLSL TOP: sim]（Color Buffers = 4）
+                                                             [GLSL TOP: sim]（Color Buffers = 5）
                                                                    │
-              ┌────────────────────┬────────────────────┬──────────┴─────────┐
-              ▼                    ▼                    ▼                    ▼
-   [Render Select TOP:    [Render Select TOP:   [Render Select TOP:   [Render Select TOP:
-      sel_pos  (0)]          sel_vel (1)]          sel_col (2)]          sel_streak (3)]
+              ┌────────────────────┬────────────────────┬──────────┴─────────┬────────────────────┐
+              ▼                    ▼                    ▼                    ▼                    ▼
+   [Render Select TOP:    [Render Select TOP:   [Render Select TOP:   [Render Select TOP:   [Render Select TOP:
+      sel_pos  (0)]          sel_vel (1)]          sel_col (2)]          sel_streak (3)]       sel_hit (4)]
 ```
 
 | オペレータ | 設定 |
 |---|---|
 | `pos_init` | Constant TOP、解像度 **512 × 256**（= 131,072 粒子）、Pixel Format **32-bit float (RGBA)**、RGBA = `(0, 0, 0, 0)`（w = 0 は「未使用（死んだ）粒子」。生存中は w = 1 + 年齢） |
-| `vel_init` | 同じ解像度・フォーマット、RGBA = `(0, 0, 0, 0)` |
-| `fb_pos` / `fb_vel` | Target TOP = `sel_pos` / `sel_vel`。リセットしたいときは **Reset** をパルス |
-| `sim` | GLSL TOP。Output Resolution = Use Input、Pixel Format = **32-bit float (RGBA)**、**# of Color Buffers = 4**、Pixel Shader = `sim_pixel` Text DAT（`td/shaders/sim_pixel.glsl`） |
-| `sel_*` | Render Select TOP。TOP = `sim`、Color Buffer Index = `0` / `1` / `2` / `3` |
+| `vel_init` / `hit_init` | 同じ解像度・フォーマット、RGBA = `(0, 0, 0, 0)`（`hit` の xyz = 最後の反射点、w = 反射エネルギー） |
+| `fb_pos` / `fb_vel` / `fb_hit` | Target TOP = `sel_pos` / `sel_vel` / `sel_hit`。リセットしたいときは **Reset** をパルス |
+| `sim` | GLSL TOP。Output Resolution = Use Input、Pixel Format = **32-bit float (RGBA)**、**# of Color Buffers = 5**、Pixel Shader = `sim_pixel` Text DAT（`td/shaders/sim_pixel.glsl`） |
+| `sel_*` | Render Select TOP。TOP = `sim`、Color Buffer Index = `0` / `1` / `2` / `3` / `4` |
 
 GPU が厳しい場合は解像度を **512 × 128**（65,536 粒子）に下げる（シェーダーの変更は不要）。
 
@@ -402,12 +407,15 @@ GPU が厳しい場合は解像度を **512 × 128**（65,536 粒子）に下げ
 ### 5-1. ネットワーク
 
 ```
-[Geometry COMP: geo_room]     Script SOP（hall_sop.py: 八角柱の稜線）        + Constant MAT（線, α 0.35）
-[Geometry COMP: geo_floor]    Script SOP（floor_grid_sop.py: 1 m グリッド）   + Constant MAT（線, α 0.08）
-[Geometry COMP: geo_markers]  Script SOP（markers_sop.py: 音源・TF24・針）    + Constant MAT（線, α 0.7）
-[Geometry COMP: geo_paths]    Script SOP（markers_sop.py: 直接音・床反射経路）+ Constant MAT（線, α 0.15）
+[Geometry COMP: geo_room]     Script SOP（hall_sop.py: 八角柱の稜線）          + GLSL MAT lines（α = Hallbase 0.07）
+[Geometry COMP: geo_floor]    Script SOP（floor_grid_sop.py: 1 m グリッド）     + GLSL MAT lines（α = Hallbase × 0.5）
+[Geometry COMP: geo_paths]    Script SOP（markers_sop.py: 直接音・床反射経路）  + GLSL MAT lines（α = Hallbase × 0.6）
+[Geometry COMP: geo_src]      Script SOP（markers_sop.py: 音源の極小十字）      + GLSL MAT lines（α = Markers × 0.6）
+[Geometry COMP: geo_tf24]     Script SOP（markers_sop.py: TF24 の極小十字＋輪） + GLSL MAT lines（直接音の到達で鋭く光る）
+[Geometry COMP: geo_reticle]  Script SOP（markers_sop.py: 照準ライン）          + GLSL MAT lines（α = Markers × (0.2 + 0.5 × 最大レベル)）
 [Geometry COMP: geo_points]   Sphere SOP（半径 0.008）を sel_pos でインスタンス + GLSL MAT（points_vertex / particle_pixel）
 [Geometry COMP: geo_streaks]  Line SOP（0,0,0 → 0,0,−1）を sel_pos でインスタンス + GLSL MAT（streaks_vertex / particle_pixel）
+[Geometry COMP: geo_hits]     Sphere SOP を sel_hit（最後の反射点）でインスタンス + GLSL MAT（hits_vertex / particle_pixel）
 [Camera COMP: cam_orbit / cam_manual / cam] + [Null COMP: orbit_pivot / orbit_target / target]（§5-6）
                     ▼
 [Render TOP: render]  1920×1080, Antialias 8x, Pixel Format 16-bit float, 背景 黒(α=1)
@@ -416,21 +424,21 @@ GPU が厳しい場合は解像度を **512 × 128**（65,536 粒子）に下げ
 ### 5-2. ホール（建築ワイヤーフレーム）
 
 八角形は標準の SOP では作りにくいので、`Script SOP` で `scene` の値から線を生成する（`td/scripts/hall_sop.py`, `floor_grid_sop.py`）。
-すべて **開いたポリライン** で出力するので、面ではなく線として描かれる（Constant MAT で十分）。
+すべて **開いたポリライン** で出力するので、面ではなく線として描かれる（共通の `lines_vertex.glsl` で距離フォグをかける）。
 寸法を変えるとホールの形・床グリッド・シェーダーの反射面がすべて連動する。
 
 床グリッドは、ホール中心からの局所座標 `(u, w)` で八角形の内側（`|u| ≤ R`, `|w| ≤ R`, `|u| + |w| ≤ R + a`）だけに 1 m 間隔で引く。
 
-### 5-3. マーカー（音源・TF24・経路）
+### 5-3. マーカー（音源・TF24・照準ライン・経路）
 
-`td/scripts/markers_sop.py` を2つの Script SOP で共有し、SOP 名で描く内容を切り替える。
+`td/scripts/markers_sop.py` を複数の Script SOP で共有し、SOP 名で描く内容を切り替える。説明的にならないよう、すべて極細・極小。
 
 | 要素 | 描き方 |
 |---|---|
-| 音源 | 直交する3つのリング（半径 0.25 m × `1 + 1.5 × emission_2k`、拍で脈動） |
-| TF24 | 仰角 −45° / 0° / +45° の3リング＋2本の子午線（実機の 3 段 × 8 方位の配置を表す） |
-| 実測ベクトル | TF24 から `dir2k` 方向へ 1.2 m の針（今この瞬間の伝搬方向） |
-| 直接音の経路（geo_paths） | `Src` → `Mic` |
+| 音源（geo_src） | 3 軸の極小十字（±6 cm）。明るさ一定（`Markers × 0.6`） |
+| TF24（geo_tf24） | 極小十字＋水平の小さな輪。**直接音が届いた瞬間（アタックの kick）に鋭く光る**: `Markers × (0.3 + 0.7 × max(kick)²)`（2 乗で短く鋭い光り方） |
+| 照準ライン（geo_reticle） | TF24 から、今いちばん強い帯域（`magnitude_visual` 最大）の伝搬方向へ伸びる極細線。長さ `0.8 + 2.4 × レベル` m、先端に小さな直交ティック |
+| 直接音の経路（geo_paths） | `Src` → `Mic`（`Hallbase × 0.6`、ほぼ見えない） |
 | 床反射の経路（geo_paths） | `Src` → `Q` → `Mic` |
 
 床反射点 `Q` は、音源を床で鏡映した点 `S' = (Sx, −Sy, Sz)` と `Mic` を結ぶ線が Y=0 と交わる点:
@@ -441,6 +449,35 @@ Q = (Sx + (Mx − Sx)·t, 0, Sz + (Mz − Sz)·t)
 ```
 
 現在の値（音源・TF24 とも高さ 1.2 m）では `t = 0.5`、`Q = (0, 0, −4.0)`（音源と TF24 のちょうど中間の床）。音源の高さを変えると自動で移動する。
+
+### 5-3b. 距離フォグ・壁反射の浮かび上がり・データ HUD（`/project1/tf24` の Look / HUD ページ）
+
+**距離フォグ**: 全 GLSL MAT の頂点シェーダーにある `fogFactor()` が、カメラから要素までの距離 `d` と、カメラから TF24 までの距離 `dc` を比べる。
+`t = (d − dc) / Hallr`（ホールの手前側 −1 〜 奥側 +1）として、明るさ・α に `1 − Fog × smoothstep(−0.6, 1, t)` を掛ける。
+ぼかしではなく **明るさの差** で前後を見せるので、輪郭は甘くならない。カメラとの相対距離で決まるので、周回・手動・プリセットのどのカメラでも同じ効き方になる。
+
+**壁反射で浮かび上がるホール**: ホールの線は `Hallbase`（既定 0.07）でほぼ見えない。代わりに、シミュレーションの 5 枚目のカラーバッファ
+（`sel_hit`: xyz = 最後に壁・床・天井で反射した位置、w = 反射エネルギー）を `geo_hits` で点として描く。
+反射エネルギーは帯域レベルと原音の音量に比例し、`Wallhold` 秒で減衰する。
+音が鳴っている間は反射している壁面だけがぼんやり浮かび、音が止むと輪郭も暗闇に消える。
+
+**マイクロ・データ HUD**: `grade` の後（残像の後）に Text TOP を 4 つ重ねる。`cook_driver` が毎フレーム `td/scripts/hud.py` を呼んで文字を更新する。
+
+| 位置 | 内容 |
+|---|---|
+| 左上 | `TF24 / C-C INTENSITY` とトラック名 |
+| 右上 | 再生時刻 `T 0012345.0 MS`（画面に出ている CSV 行の時刻）とフレーム番号 / 終了フレーム |
+| 左下 | 最も強い帯域のインテンシティ方位角・仰角（TF24 の規約: 方位角は前 0°・右 90° の時計回り、仰角は上が +）、帯域とレベル |
+| 右下 | 生きている粒子の数（`sel_pos` の α > 0.5 の画素数。6 フレームごとに更新） |
+
+| パラメータ | 既定値 | 働き |
+|---|---|---|
+| `Fog` | `0.85` | 距離フォグの強さ。ホールの奥側の要素が `1 − 0.85 = 15 %` まで暗くなる |
+| `Hallbase` | `0.07` | ホールの線の基本の明るさ（5〜10 % 推奨）。床グリッドはその半分 |
+| `Wallglow` | `0.35` | 反射点の明るさ |
+| `Wallhold` | `0.9` | 反射点が消えるまでの時間 [s] |
+| `Markers` | `0.6` | 音源・TF24 マーカーと照準ラインの明るさ |
+| `Hud` / `Hudbright` / `Hudsize` | On / `0.42` / `11` | HUD の表示・明るさ・文字サイズ（px）。フォントは Menlo（等幅） |
 
 ### 5-4. 粒子（点）— GLSL MAT
 
@@ -620,6 +657,8 @@ uv run tf24-av-check td/movieout.1.mov --json output/reports/av_check.json
 | アタック追従 | 0.12（遅延 +133 ms） | **0.63**（遅延 0 ms） |
 | 白飛び（p95） | 0.53 % | 0.01 % |
 
+距離フォグ・壁反射・HUD を加えた後（§5-3b）: 発光率 1.5 %（小音量 1.3 % / 大音量 6.4 %）、明暗比 3.14×、音量追従 0.51、アタック追従 0.64（遅延 0 ms）、白飛び 0 %。すべて合格。
+
 録画のコツ: Movie File Out TOP の Audio CHOP に `audio_in` を指定し、Audio Codec は **ALAC / PCM**（既定の MP3 は 44.1 kHz 以外を受け付けない）。
 `project.realTime = False` にして再生すると、処理が重くてもフレームを落とさず 60 fps で書き出せる。
 
@@ -664,7 +703,10 @@ uv run tf24-av-check td/movieout.1.mov --json output/reports/av_check.json
 - [ ] タイムライン 60 fps / End = CSV 行数 / Real Time On、`CSV['frame'] == me.time.frame - 1`
 - [ ] `scene` の天井高 `Ceiling` と音源の高さ `Srcy` を実測値に更新（現在は仮の 8.0 m / 1.2 m）
 - [ ] 構築レポートの issue が 0 件（残っていれば該当箇所を手で補う）
-- [ ] GLSL TOP: 32-bit float、Color Buffers = 4、`pos_init` / `vel_init` はすべて 0
+- [ ] GLSL TOP: 32-bit float、Color Buffers = 5、`pos_init` / `vel_init` / `hit_init` はすべて 0
 - [ ] 点・筋の GLSL MAT が加算（One / One）・Depth Test Off
 - [ ] 残像は Composite **Maximum** ＋ Level 減衰（加算にしない）
 - [ ] 断面カメラで「音源 → 床 → TF24」、平面カメラで「壁での反射」が見える
+- [ ] 無音でホールの線がほぼ見えず、音が鳴ると反射している壁だけがぼんやり浮かぶ
+- [ ] 四隅の HUD が極小・低輝度で、時刻・方位角・粒子数が毎フレーム変わる
+- [ ] `uv run tf24-av-check <録画>` が発光率・明暗比・白飛びで合格

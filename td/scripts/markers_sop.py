@@ -1,9 +1,11 @@
 # Script SOP callbacks: source / TF24 markers and acoustic paths.
 #
 # Loaded by a Text DAT with File = scripts/markers_sop.py and Sync to File = On.
-# The same callbacks drive two Script SOPs; the SOP name selects what is drawn:
-#   name contains "paths"  -> direct path (Src -> Mic) and floor reflection path (Src -> Q -> Mic)
-#   otherwise              -> source rings (pulse with emission_2k), TF24 rings, measured direction needle
+# The same callbacks drive several Script SOPs; the SOP name selects what is drawn (minimal, hairline):
+#   "paths"   -> direct path (Src -> Mic) and floor reflection path (Src -> Q -> Mic)
+#   "src"     -> a tiny point marker (3-axis cross) at the source
+#   "tf24"    -> a tiny point marker at the TF24 (its brightness flashes on the direct-sound arrival: lines MAT)
+#   "reticle" -> a hairline from the TF24 toward the strongest measured intensity direction, with a small tick
 # Values come from the `scene` Base COMP and the `CTRL` CHOP (TD coordinates).
 
 import math
@@ -66,6 +68,41 @@ def onSetupParameters(scriptOp):
     return
 
 
+BANDS = ("1k", "2k", "4k")
+MARK = 0.06  # half size of the point markers [m]
+
+
+def _cross(scriptOp, c, h=MARK):
+    x, y, z = c
+    _polyline(scriptOp, [(x - h, y, z), (x + h, y, z)])
+    _polyline(scriptOp, [(x, y - h, z), (x, y + h, z)])
+    _polyline(scriptOp, [(x, y, z - h), (x, y, z + h)])
+
+
+def strongest_band(mags):
+    """Band with the largest magnitude_visual (ties -> the lead band 2k)."""
+    best = max(mags.values())
+    return "2k" if mags.get("2k", -1.0) == best else max(mags, key=mags.get)
+
+
+def reticle(mic, d, mag):
+    """Hairline from the TF24 along unit direction d; length grows with the level. Returns (line, tick)."""
+    n = math.sqrt(sum(c * c for c in d)) or 1.0
+    d = tuple(c / n for c in d)
+    length = 0.8 + 2.4 * max(0.0, min(1.0, mag))
+    end = tuple(m + length * c for m, c in zip(mic, d, strict=True))
+    # small tick across the end, perpendicular to d and horizontal when possible
+    up = (0.0, 1.0, 0.0) if abs(d[1]) < 0.95 else (1.0, 0.0, 0.0)
+    side = (d[1] * up[2] - d[2] * up[1], d[2] * up[0] - d[0] * up[2], d[0] * up[1] - d[1] * up[0])
+    sn = math.sqrt(sum(c * c for c in side)) or 1.0
+    t = 0.08
+    tick = [
+        tuple(e - t * s / sn for e, s in zip(end, side, strict=True)),
+        tuple(e + t * s / sn for e, s in zip(end, side, strict=True)),
+    ]
+    return [mic, end], tick
+
+
 def onCook(scriptOp):
     scriptOp.clear()
     root = _root(scriptOp)
@@ -74,25 +111,21 @@ def onCook(scriptOp):
     scene = root.op("scene")
     src = _xyz(scene, "Src")
     mic = _xyz(scene, "Mic")
+    name = scriptOp.name
 
-    if "paths" in scriptOp.name:
+    if "paths" in name:
         _polyline(scriptOp, [src, mic])
         _polyline(scriptOp, [src, floor_reflection_point(src, mic), mic])
-        return
-
-    # source: three orthogonal rings, pulsing with the lead band emission
-    rs = 0.25 * (1.0 + 1.5 * _ctrl(root, "emit2k"))
-    for plane in ("xz", "xy", "yz"):
-        _ring(scriptOp, src, rs, plane)
-
-    # TF24: rings at elevation -45, 0, +45 deg (the 3 x 8 capsule layout) + two meridians
-    rm = 0.12
-    for el in (-45.0, 0.0, 45.0):
-        _ring(scriptOp, mic, rm, "xz", elevation=math.radians(el), segments=32)
-    _ring(scriptOp, mic, rm, "xy", segments=32)
-    _ring(scriptOp, mic, rm, "yz", segments=32)
-
-    # measured propagation direction (2k), 1.2 m needle
-    d = (_ctrl(root, "dir2k_x"), _ctrl(root, "dir2k_y"), _ctrl(root, "dir2k_z", -1.0))
-    _polyline(scriptOp, [mic, tuple(m + 1.2 * c for m, c in zip(mic, d, strict=True))])
+    elif "src" in name:
+        _cross(scriptOp, src)
+    elif "tf24" in name:
+        _cross(scriptOp, mic)
+        _ring(scriptOp, mic, MARK * 1.6, "xz", segments=24)
+    elif "reticle" in name:
+        mags = {b: _ctrl(root, "mag" + b) for b in BANDS}
+        b = strongest_band(mags)
+        d = (_ctrl(root, f"dir{b}_x"), _ctrl(root, f"dir{b}_y"), _ctrl(root, f"dir{b}_z", -1.0))
+        line, tick = reticle(mic, d, mags[b])
+        _polyline(scriptOp, line)
+        _polyline(scriptOp, tick)
     return
