@@ -209,7 +209,7 @@ def test_hud_and_flash_are_toned_down():
     rp = {p[2]: p[4] for p in BN.ROOT_PARS}
     sp = {p[2]: p[4] for p in BN.SCENE_PARS}
     assert 0.15 <= rp["Hudbright"] <= 0.25  # ~40-60 / 255: quieter than the scene, still readable
-    assert sp["Flashgain"] == 3.7
+    assert 3.5 <= sp["Flashgain"] <= 5.0  # newborn particles only (strobe is checked by tf24-av-check)
     # the whole-hall exposure eases in over ~0.15 s (kick drums no longer strobe the hall); the flow particles are
     # lifted to keep the overall brightness
     assert sp["Loudrise"] >= 0.12 and rp["Flowgain"] >= 2.0
@@ -239,7 +239,32 @@ def test_flow_gain_brightens_only_the_flow_particles():
 
 def test_base_level_is_lifted():
     sp = {p[2]: p[4] for p in BN.SCENE_PARS}
-    assert 0.2 <= sp["Levelfloor"] <= 0.24
+    assert 0.3 <= sp["Levelfloor"] <= 0.45  # quiet passages stay readable (contrast is checked by tf24-av-check)
+    assert sp["Openfloor"] > sp["Levelfloor"] and 1.5 <= sp["Opengain"] <= 3.0
+    assert 0.0 < sp["Wallfloor"] <= 0.3
+
+
+def test_opening_lift_holds_then_eases_out():
+    """The opening lift (uOpen.x) is 1 for Openhold s, then smoothstep-eases to 0 over Openfade s (no jump)."""
+    import types
+
+    import numpy as np
+
+    sp = {p[2]: p[4] for p in BN.SCENE_PARS}
+    scene = types.SimpleNamespace(par=types.SimpleNamespace(**{k: sp[k] for k in ("Openhold", "Openfade")}))
+
+    def lift(t):
+        me = types.SimpleNamespace(time=types.SimpleNamespace(seconds=t))
+        return eval(BN.OPEN_LIFT, {"op": lambda _name: scene, "me": me})  # noqa: S307 - our own expression
+
+    hold, fade = sp["Openhold"], sp["Openfade"]
+    assert lift(0.0) == 1.0 and lift(hold) == 1.0 and lift(hold + fade) == 0.0 and lift(60.0) == 0.0
+    v = np.array([lift(t) for t in np.arange(0.0, hold + fade + 1.0, 1 / 60)])
+    assert (np.diff(v) <= 1e-12).all() and np.abs(np.diff(v)).max() < 1.6 / (fade * 60)  # smooth, monotone
+    names = dict(BN.SIM_UNIFORMS)["uOpen"]
+    assert names[0] == BN.OPEN_LIFT and names[1:] == [BN.S + n for n in ("Openfloor", "Opengain", "Wallfloor")]
+    src = (TD / "shaders" / "sim_pixel.glsl").read_text(encoding="utf-8")
+    assert "max(uDyn.y, uOpen.x * uOpen.y)" in src and "mix(1.0, uOpen.z, uOpen.x)" in src and "uOpen.w)" in src
 
 
 def test_hud_azimuth_elevation_follow_tf24_convention():
@@ -308,7 +333,7 @@ def test_root_camera_parameters():
     assert modes[0] == "orbit"  # default
     assert set(modes) == set(BN.CAMERA_OPS) and {"orbit", "manual"} <= set(modes)
     assert pars["Orbitspeed"][4] == 6.0
-    assert pars["Orbitradius"][4] == 32.0
+    assert pars["Orbitradius"][4] == 30.0
     assert pars["Orbitheight"][4] == 11.0
     assert pars["Camfov"][4] == 60.0
     assert pars["Orbitclock"][4][0] == "timeline"  # same framing on every playback / recording
@@ -440,9 +465,11 @@ def test_default_cameras_frame_hall():
     rp = {p[2]: p[4] for p in BN.ROOT_PARS}
     sp = {p[2]: p[4] for p in BN.SCENE_PARS}
     for t in np.arange(0.0, 600.0, 0.25):  # 10 min: every angle x height x breathing x drift phase
-        eye, tgt = BN.orbit_pose(t, rp, sp["Mic"], sp["Src"])
-        assert _frame_extent(eye, tgt, rp["Camfov"]) <= 0.90, t
-        assert np.abs(_ndc(eye, tgt, rp["Camfov"], [sp["Src"], sp["Mic"]])).max() <= 0.5, t
+        for track_s in (None, 33.95):
+            eye, tgt = BN.orbit_pose(t, rp, sp["Mic"], sp["Src"], track_s)
+            fov = BN.orbit_fov(t, rp, track_s)
+            assert _frame_extent(eye, tgt, fov) <= 0.88, t
+            assert np.abs(_ndc(eye, tgt, fov, [sp["Src"], sp["Mic"]])).max() <= 0.5, t
     assert _frame_extent(BN.MANUAL_CAM_POS, BN.ORBIT_TARGET, rp["Camfov"]) <= 0.90
     lo, hi = rp["Orbitheight"] - rp["Orbitbob"], rp["Orbitheight"] + rp["Orbitbob"]
     assert 4.5 <= lo <= 5.5 and 16.0 <= hi <= 18.0  # low oblique view (floor / ceiling reflections) <-> overview
@@ -630,3 +657,34 @@ def test_attack_flash_is_scoped_to_newborn_particles():
     assert "exp(-age / max(uFlash.x" in shader and "uDyn.w * kick * fresh" in shader
     src = (TD / "build_network.py").read_text(encoding="utf-8")
     assert "par.Loudrise" in src and "par.Loudfall" in src
+
+
+def test_low_view_is_close_wide_and_front_oblique():
+    """The low point of the height cycle: 4-6 m high, closer and wider than the overview, looking at the
+    source -> TF24 pair from the front oblique (45 deg off the axis, on the TF24 side), and the camera stays low
+    for a good share of the cycle."""
+    import math
+
+    import numpy as np
+
+    rp = {p[2]: p[4] for p in BN.ROOT_PARS}
+    sp = {p[2]: p[4] for p in BN.SCENE_PARS}
+    mic, src = sp["Mic"], sp["Src"]
+    still = dict(rp, Orbitdrift=0.0)
+    for track_s in (33.95, 180.0):
+        per = BN.height_period(rp, track_s)
+        top, _ = BN.orbit_pose(0.0, still, mic, src, track_s)
+        low, _ = BN.orbit_pose(per / 2, still, mic, src, track_s)
+        assert 4.0 <= low[1] <= 6.0 and top[1] >= 16.0
+        r_top, r_low = math.hypot(top[0] - mic[0], top[2] - mic[2]), math.hypot(low[0] - mic[0], low[2] - mic[2])
+        assert r_top - r_low >= 10.0  # pulls in as it descends: strong near / far parallax
+        assert BN.orbit_fov(per / 2, rp, track_s) - BN.orbit_fov(0.0, rp, track_s) >= 15.0
+        az = math.degrees(math.atan2(low[0] - mic[0], low[2] - mic[2]))  # 0 = TF24 side of the axis (+Z)
+        assert az == pytest.approx(rp["Orbitlowangle"], abs=1e-6) and 30.0 <= az <= 60.0
+        assert (src[2] - mic[2]) * (low[2] - mic[2]) < 0  # in front of the source (sound travels toward the eye)
+    ts = np.arange(0.0, 33.95, 1 / 60)
+    ys = np.array([BN.orbit_pose(t, still, mic, src, 33.95)[0][1] for t in ts])
+    assert (ys <= 6.5).mean() >= 0.3  # dwells low (>= 30 % of the cycle below 6.5 m)
+    assert np.abs(np.diff(ys, 2)).max() < 1e-3  # smooth height
+    fovs = np.array([BN.orbit_fov(t, rp, 33.95) for t in ts])
+    assert np.abs(np.diff(fovs)).max() < 0.1  # the lens eases (< 0.1 deg per frame)

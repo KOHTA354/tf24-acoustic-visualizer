@@ -136,7 +136,7 @@ CSV を読む `csv_table` も Sync to File が On なので、パイプライン
 
 ### 見た目・HUD（`/project1/tf24` の Look / HUD ページ）
 
-`Fog`（距離フォグ）、`Hallbase`（ホールの線の基本の明るさ）、`Wallglow` / `Wallhold`（壁反射の浮かび上がり）、`Grazefade`（床・天井を真横から見たときのストロークの抑制）、`Markers`（音源・TF24・照準ライン）、`Sourceglow` / `Markeroutline`（音源マーカーだけの強調と暗い縁取り）、`Hud` / `Hudbright` / `Hudsize`（四隅のデータ表示）。詳細は §5-3b。
+`Fog`（距離フォグ）、`Hallbase` / `Gridbase`（ホールの線と床グリッドの基本の明るさ）、`Wallglow` / `Wallhold`（壁反射の浮かび上がり）、`Grazefade`（床・天井を真横から見たときのストロークの抑制）、`Markers`（音源・TF24・照準ライン）、`Sourceglow` / `Markeroutline`（音源マーカーだけの強調と暗い縁取り）、`Hud` / `Hudbright` / `Hudsize`（四隅のデータ表示）。詳細は §5-3b。
 
 ### `scene` コンポーネントで操作するもの
 
@@ -145,7 +145,7 @@ CSV を読む `csv_table` も Sync to File が On なので、パイプライン
 | Hall | `Hallcx`, `Hallcz`, `Hallr`, `Halla`, `Ceiling`, `Src`, `Mic` |
 | Motion / Field / Spawn | 速度・抵抗・反発・拡散 / カール・TF24 誘導 / 発生率・コーン角・筋の長さ、`Resetsim` |
 | Look | `Camera`（Overview / Section / Plan。`Cammode = Preset` のときに使う） |
-| Dynamics | メリハリ（無音で暗く、音で光る）: `Lifescale`, `Levelfloor`, `Levelgamma`, `Flashgain`, `Kickspeed`, `Kicklag`, `Flashage`, `Loudrise`, `Loudfall`, `Traildecay`, `Loudweight`, `Loudrange`（§6-2） |
+| Dynamics | メリハリ（無音で暗く、音で光る）: `Lifescale`, `Levelfloor`, `Levelgamma`, `Flashgain`, `Kickspeed`, `Kicklag`, `Flashage`, `Loudrise`, `Loudfall`, `Traildecay`, `Loudweight`, `Loudrange`、冒頭の持ち上げ `Openfloor`, `Opengain`, `Openhold`, `Openfade`、壁の最低輝度 `Wallfloor`（§6-2） |
 
 ### macOS（Apple Silicon / Metal）について
 
@@ -416,9 +416,9 @@ GPU が厳しい場合は解像度を **512 × 128**（65,536 粒子）に下げ
 ### 5-1. ネットワーク
 
 ```
-[Geometry COMP: geo_room]     Script SOP（hall_sop.py: 八角柱の稜線）          + GLSL MAT lines（α = Hallbase 0.07）
-[Geometry COMP: geo_floor]    Script SOP（floor_grid_sop.py: 1 m グリッド）     + GLSL MAT lines（α = Hallbase × 0.5）
-[Geometry COMP: geo_paths]    Script SOP（markers_sop.py: 直接音・床反射経路）  + GLSL MAT lines（α = Hallbase × 0.6）
+[Geometry COMP: geo_room]     Script SOP（hall_sop.py: 八角柱の稜線）          + GLSL MAT lines（α = Hallbase 0.10）
+[Geometry COMP: geo_floor]    Script SOP（floor_grid_sop.py: 1 m グリッド）     + GLSL MAT lines（α = Gridbase 0.06）
+[Geometry COMP: geo_paths]    Script SOP（markers_sop.py: 直接音・床反射経路）  + GLSL MAT lines（α = 0.042 固定）
 [Geometry COMP: geo_src]      Script SOP（markers_sop.py: 音源の十字＋2 リング） + GLSL MAT lines（α = Markers × Sourceglow × 脈動）
 [Geometry COMP: geo_tf24]     Script SOP（markers_sop.py: TF24 の極小十字＋輪） + GLSL MAT lines（直接音の到達で鋭く光る）
 [Geometry COMP: geo_reticle]  Script SOP（markers_sop.py: 照準ライン）          + GLSL MAT lines（α = Markers × (0.2 + 0.5 × 最大レベル)）
@@ -447,7 +447,7 @@ GPU が厳しい場合は解像度を **512 × 128**（65,536 粒子）に下げ
 | 音源（geo_src） | 3 軸の極小十字（±6 cm）＋水平の極細リング（半径 0.22 m）＋ TF24 の方を向いた小リング（半径 0.13 m、音源から 0.10 m 前。放射の向きを示す）。**原音が鳴っている間・アタックの瞬間にほのかに脈動**: `Markers × Sourceglow × (0.2 + 0.8 × max(loud², max(kick)²))`。無音では 0.2 倍まで沈み、暗闇に馴染む |
 | TF24（geo_tf24） | 極小十字＋水平の小さな輪。**直接音が届いた瞬間（アタックの kick）に鋭く光る**: `Markers × (0.3 + 0.7 × max(kick)²)`（2 乗で短く鋭い光り方） |
 | 照準ライン（geo_reticle） | TF24 から、今いちばん強い帯域（`magnitude_visual` 最大）の伝搬方向へ伸びる極細線。長さ `0.8 + 2.4 × レベル` m、先端に小さな直交ティック |
-| 直接音の経路（geo_paths） | `Src` → `Mic`（`Hallbase × 0.6`、ほぼ見えない） |
+| 直接音の経路（geo_paths） | `Src` → `Mic`（α 0.042 固定、ほぼ見えない） |
 | 床反射の経路（geo_paths） | `Src` → `Q` → `Mic` |
 
 床反射点 `Q` は、音源を床で鏡映した点 `S' = (Sx, −Sy, Sz)` と `Mic` を結ぶ線が Y=0 と交わる点:
@@ -469,7 +469,7 @@ Q = (Sx + (Mx − Sx)·t, 0, Sz + (Mz − Sz)·t)
 距離フォグは真上から見るとほとんど差が出ない（どこもカメラから同じくらいの距離）が、高さフォグは見下ろしの視点でも
 床 → 音源の高さ → 天井の上下の立体感を出す。既定（0.35 / 3 m）では床が 65 %、音源・TF24 の高さ（1.2 m）が約 77 %、3 m 以上は 100 %。
 
-**壁反射で浮かび上がるホール**: ホールの線は `Hallbase`（既定 0.07）でほぼ見えない。代わりに、シミュレーションの 5 枚目のカラーバッファ
+**壁反射で浮かび上がるホール**: ホールの線は `Hallbase`（既定 0.10）でごく薄い。代わりに、シミュレーションの 5 枚目のカラーバッファ
 （`sel_hit`: xyz = 最後に壁・床・天井で反射した位置、w = 反射エネルギー）を `geo_hits` で **反射面に沿った短い線（ストローク）** として描く。
 
 - `hits_vertex.glsl` の `surfaceTangent()` が反射点にいちばん近い面（床・天井・8 枚の壁）を判定する
@@ -510,7 +510,8 @@ Q = (Sx + (Mx − Sx)·t, 0, Sz + (Mz − Sz)·t)
 | パラメータ | 既定値 | 働き |
 |---|---|---|
 | `Fog` | `0.85` | 距離フォグの強さ。ホールの奥側の要素が `1 − 0.85 = 15 %` まで暗くなる |
-| `Hallbase` | `0.07` | ホールの線の基本の明るさ（5〜10 % 推奨）。床グリッドはその半分 |
+| `Hallbase` | `0.10` | ホールの線の基本の明るさ（旧 0.07。空間の基準線として、ミニマルさを崩さない範囲でわずかに見やすく） |
+| `Gridbase` | `0.06` | 1 m 床グリッドの明るさ（旧 `Hallbase × 0.5` = 0.035）。低い視点で床面の傾きと奥行きが一目で分かる |
 | `Flowgain` | `2.3` | **空間を流れる粒子（点・ストリーク）だけ** の明るさの倍率（`Loudrise` を 0.15 s にして暗くなった分を補う）。`points_vertex` / `streaks_vertex` の α に掛ける（`uFlow`）。壁のストロークには効かない |
 | `Wallglow` | `0.6` | 壁のストロークの明るさ |
 | `Wallhold` | `1.2` | 反射エネルギーが消えるまでの時間 [s]。ストロークの残光の本体（ワールド空間なので壁の上に留まる） |
@@ -555,10 +556,14 @@ Q = (Sx + (Mx − Sx)·t, 0, Sz + (Mz − Sz)·t)
 |---|---|---|
 | `Cammode` | Menu / **`Orbit`** | `Orbit`（自動周回）/ `Manual`（手動操作）/ `Preset`（下表 A〜C） |
 | `Orbitspeed` | Float / `6.0` | 周回の平均角速度（deg/s）。負の値で逆回り |
-| `Orbitradius` | Float / `32.0` | TF24 からの水平距離の中心（m） |
-| `Orbitbreath` | Float / `2.0` | 距離の呼吸（± m）。高さの 1 周期に 2 回、**中間の高さで最も近づき（30 m）、低い / 高い端で引く（34 m）**。手前の粒子・壁と、フォグで沈んだ奥との間に視差が生まれる |
+| `Orbitradius` | Float / `30.0` | TF24 からの水平距離（m、中間の高さでの値） |
 | `Orbitheight` | Float / `11.0` | カメラの高さ Y の中心（m） |
 | `Orbitbob` | Float / `6.0` | 高さの上下の振れ幅（± m）。既定で **5 m（低い斜め視点）〜 17 m（八角形全体の俯瞰）** を往復 |
+| `Orbitlowdwell` | Float / `1.6` | 高さの重み `w = ((1 + cos φ)/2)^Orbitlowdwell`（1 = 俯瞰、0 = 低い視点）。1 で単純な cos、大きいほど**低い視点に長く留まる**（既定で周期の約 35 % が 6.5 m 以下） |
+| `Orbitdepth` | Float / `6.0` | 高さに連動した寄り・引き（± m）。**低い視点で寄り（25 m）、俯瞰で引く（37 m）**。手前の粒子・壁とフォグで沈んだ奥との距離比が大きくなり、遠近の視差が強く出る |
+| `Orbitlowfov` | Float / `80.0` | 低い視点での水平画角（deg）。高さに合わせて `Camfov`（俯瞰）との間を滑らかに変える。寄りながら画角を広げるので、床グリッドと壁の立ち上がりのパースが強く出て、ホールは見切れない |
+| `Orbitlowangle` | Float / `45.0` | 最初の低い視点での周回角（deg）。0 = 音源 → TF24 軸上の TF24 側、45 = **斜め前方**（音が向かってくる側から、音源と TF24 を斜めに見る） |
+| `Orbitbreath` | Float / `1.0` | 上に足す小さな距離の呼吸（± m）。高さの 1 周期に 2 回、中間の高さで最も近づく |
 | `Orbitperiod` | Float / `40.0` | 上下の周期の目安（s）。周回（60 s）とずらして、同じ構図が繰り返されにくくする |
 | `Orbitfit` | Menu / **`fit`** | `fit`: 周期を **曲の長さ ÷ n**（n = `Orbitperiod` に最も近い整数回、1 以上）にする。どの曲も俯瞰で始まり俯瞰で終わり、ループでも高さが途切れない（34 s の曲なら 1 往復、3 分の曲なら 4 往復）/ `free`: `Orbitperiod` のまま |
 | `Orbitease` | Float / `0.35` | 斜め 45° 付近での滞在。角速度を `1 + Orbitease·cos(4·角度)` 倍にし、音源 → TF24 軸の真正面・真横（1.35 倍）を素早く通過し、斜め 45°（0.65 倍）をゆっくり回り込む。0 で等速 |
@@ -574,41 +579,49 @@ Q = (Sx + (Mx − Sx)·t, 0, Sz + (Mz − Sz)·t)
 ```
 [Null COMP: orbit_pivot] ──(3D 親子)──► [Camera COMP: cam_orbit]  Look At = orbit_target
   Translate = (Micx, 0, Micz)              Translate = (drift_x,
-  Rotate Y  = s + (Orbitease/4)·sin(4s)                 Orbitheight + Orbitbob·sin(φ) + drift_y,
-    s = t · Orbitspeed                                  Orbitradius − Orbitbreath·cos(2φ) + drift_z)
-                                           φ = 2π·t / Orbitperiod
+  Rotate Y  = s + (Orbitease/4)·sin(4s)                 Orbitheight + Orbitbob·(2w − 1) + drift_y,
+    s = Orbitspeed·(t − P/2) + Orbitlowangle            Orbitradius + Orbitdepth·(2w − 1)
+                                                          + Orbitbreath·cos(2φ) + drift_z)
+                                           φ = 2π·t / P、w = ((1 + cos φ)/2)^Orbitlowdwell
+                                           FOV = Camfov + (Orbitlowfov − Camfov)·(1 − w)
+                                           P = 曲の長さ ÷ n（Orbitfit = fit）または Orbitperiod
   （t = タイムラインの秒 or absTime の秒。Orbitclock で選ぶ）
   drift_* = Orbitdrift · (0.6·sin(2π t / T1 + p1) + 0.4·sin(2π t / T2 + p2))   T = 17〜37 s（軸ごとに別）
 [Null COMP: orbit_target]  Translate = Mic + Orbitlead·(Src − Mic) + 0.4·drift、高さ Orbitaim（既定 (0, 1.5, −1.6)）
 
-[Camera COMP: cam_manual]  Translate (22.6, 11, 22.6)（周回円上 45°、中心の高さ）← Look At も式もない
+[Camera COMP: cam_manual]  Translate (21.2, 11, 21.2)（周回円上 45°、中心の高さ）← Look At も式もない
 [Container COMP: manual_view]  Background TOP = OUT, 1280 × 720  ← ここをマウスで操作
 ```
 
 #### 自動周回（`Orbit`）
 
 `orbit_pivot`（TF24 の真下、床の高さ）が Y 軸回りに回り、その子の `cam_orbit` がピボットのローカル +Z 方向
-`Orbitradius ± Orbitbreath` の位置を回る。高さは `Orbitheight + Orbitbob·cos(位相)` で、**俯瞰（17 m）から始まり、周期の半分で低い斜め視点（5 m）、周期の終わりで俯瞰に戻る**（見下ろし角 約 6°〜24°）。
+位置を回る。高さ・距離・画角はひとつの重み `w`（1 = 俯瞰、0 = 低い視点）で連動し、**俯瞰（17 m・37 m・60°）から始まり、
+回り込みながら降りて、周期の半分で低い斜め前方の視点（5 m・25 m・80°）に長く留まり、再び回り込みながら上昇して俯瞰に戻る**。
 `cam_orbit` は TF24 から少し音源寄り（`Orbitlead`）の点を注視し、音源 → TF24 の組を画面中央に置く。既定値では平均 60 秒で 1 周する。
 
 立体感を出すための 4 つの動き（すべてタイムラインの時刻だけで決まるので、録画は毎回同じになる）:
 
-- **高さの往復**（5 ↔ 17 m、40 s 周期）: 低い斜め視点では床・天井への反射と音の上下の広がりが、俯瞰では八角形全体の配置が見える。
-- **距離の呼吸**（30 ↔ 34 m）: 中間の高さで寄り、両端で引く。カメラの前後移動で手前と奥の粒子の動きに差（視差）が出る。
+- **高さの往復**（5 ↔ 17 m、曲の長さに合わせた周期）: 低い斜め視点では床・壁の立ち上がりと音の上下の広がりが、俯瞰では八角形全体の配置が見える。
+  `Orbitlowdwell` で低い視点に長く留まり、その瞬間の周回角は `Orbitlowangle`（斜め前方 45°）にそろう。
+- **高さに連動した寄り・引きと画角**（25 m・80° ↔ 37 m・60°）: 低いときほど寄って広角にする（ドリーズームの逆）。手前の床グリッド・壁と
+  奥の壁の見かけの大きさの差（遠近）が強まり、カメラが動くと手前の粒子が速く、奥の粒子がゆっくり流れる（視差）。
 - **斜め 45° での滞在**（`Orbitease`）: 奥行きが最も読める 4 つのクォータービューで遅く、音源 → TF24 軸の真正面・真横（前後が重なって平たく見える）を速く通過する。平均の周回速度は変わらない。
 - **浮遊ドリフト**（`Orbitdrift`）: 互いに割り切れない周期 17〜37 s のサイン波の和。1 フレームの移動は 15 cm 未満で、揺れ（フレームごとの速度変化）は 1 mm 未満。
 
-既定の **半径 32 ± 2 m・高さ 11 ± 6 m・水平画角 60°** は、上の 4 つの動きのどの組み合わせでも
-ホールの 16 頂点（床と天井の八角形）が 16:9 画面の 90 % 以内（実際は最大 88 %）に収まり、音源と TF24 が画面の中央半分（|NDC| ≤ 0.5）に入る構図
-（`tests/test_td_assets.py::test_default_cameras_frame_hall` で 10 分ぶん 0.25 s ごとに検査。
+既定値（低い視点 5 m・25 m・80° ↔ 俯瞰 17 m・37 m・60°）は、上の動きのどの組み合わせでも
+ホールの 16 頂点（床と天井の八角形）が 16:9 画面の 88 % 以内（実際は最大 87 %）に収まり、音源と TF24 が画面の中央半分（|NDC| ≤ 0.5）に入る構図
+（`tests/test_td_assets.py::test_default_cameras_frame_hall` で 10 分ぶん 0.25 s ごとに、その瞬間の画角で検査。
+`test_low_view_is_close_wide_and_front_oblique` が低い視点の高さ・寄り・画角・斜め前方の角度と滞在時間を、
 `test_orbit_lingers_at_quarter_views_and_moves_smoothly` が 45° での減速と動きの滑らかさを検査）。
 
 | 見え方を変えたい | 調整 |
 |---|---|
-| 立体感をもっと強く / 落ち着かせたい | `Orbitbob`（6 → 7 / 3）・`Orbitbreath`（2 → 0）・`Orbitdrift`（0.6 → 1.0 / 0）。`Orbitbreath` を 2 より大きくすると引きの端でホールが見切れる |
+| 立体感をもっと強く / 落ち着かせたい | `Orbitdepth`（6 → 7 / 2）と `Orbitlowfov`（80 → 85 / 65）を一緒に動かす・`Orbitbob`（6 → 7 / 3）・`Orbitdrift`（0.6 → 1.0 / 0）。`Orbitdepth` だけを上げると低い視点でホールが見切れる |
+| 低い視点にもっと長く / 短く | `Orbitlowdwell` を上げる（1.6 → 2.2）/ 1 にする（単純な cos） |
+| 低い視点の向き | `Orbitlowangle`（45 = 斜め前方、0 = TF24 の真後ろから音源を見る、90 = 真横） |
 | 斜めでもっと止まる / 等速に戻す | `Orbitease` を上げる（0.35 → 0.6）/ 0 にする |
-| もっと寄りたい（粒子を大きく） | `Orbitradius` を下げる（32 → 22）。ホールの端は画面外に出る |
-| もっと遠近感を強く | `Camfov` を上げて（60 → 75）`Orbitradius` を下げる（32 → 24） |
+| もっと寄りたい（粒子を大きく） | `Orbitradius` を下げる（30 → 22）。ホールの端は画面外に出る |
 | 平面図っぽく見下ろす | `Orbitheight` を上げる（11 → 25） |
 | 高さを変えずに一定の構図 | `Orbitbob` を 0 にする |
 | 壁の内側から | `Orbitradius` を 8〜9 にする（壁は TF24 から約 10〜12 m） |
@@ -692,16 +705,20 @@ FOV: すべてのカメラで `Camfov`（既定 60°）。Near / Far = `0.1` / `
 |---|---|---|
 | `Drag`（Motion） | `0.5` | 減速。粒子が壁付近で失速して消え、ホールに溜まらない |
 | `Lifescale` | `0.7` | 帯域ごとの寿命（1k 7 s / 2k 5 s / 4k 2.5 s）に掛ける倍率 |
-| `Levelfloor` | `0.22` | 帯域レベル `magnitude_visual` が 0 のときの明るさ（無音でも完全には消さない。旧 0.12） |
+| `Levelfloor` | `0.35` | 帯域レベル `magnitude_visual` が 0 のときの明るさ（無音でも完全には消さない。旧 0.22 / 0.12） |
 | `Levelgamma` | `1.8` | 帯域レベル → 明るさのカーブ。大きいほど小さな音は暗く、大きな音だけ光る |
-| `Flashgain` | `3.7` | アタック（`kick`）で、**そのアタックで生まれた粒子だけ** を一瞬明るくする強さ |
+| `Flashgain` | `5.0` | アタック（`kick`）で、**そのアタックで生まれた粒子だけ** を一瞬明るくする強さ（旧 3.7） |
 | `Flashage` | `0.25` | アタックで光る粒子の年齢 [s]（`exp(−age / Flashage)`）。古い粒子は光らないので、ホール全体が一斉に点滅しない |
 | `Kickspeed` | `0.6` | アタック時に生まれる粒子の初速の上乗せ（勢いよく飛び出す） |
 | `Kicklag` | `0.15` | `kick` の減衰時間 [s]（`emission` との差が縮む速さ） |
 | `Traildecay` | `0.70` | 残像の 1 フレームあたりの残り率（旧 0.82） |
-| `Loudweight` | `0.9` | **スピーカーで鳴っている音（原音）の音量**で全体の明るさを変える割合（0 で無効） |
+| `Loudweight` | `0.95` | **スピーカーで鳴っている音（原音）の音量**で全体の明るさを変える割合（0 で無効。旧 0.9） |
 | `Loudrange` | `18` | `loud` が 0 になる音量 [dBFS 下限]。-18 dBFS 以下で最暗、0 dBFS で最明（狭いほど音量差が明るさの差に大きく出る） |
 | `Loudrise` / `Loudfall` | `0.15` / `0.35` | 全体の明るさが上がる / 下がる速さ [s]。キックで会場全体が 2 フレームで 7 倍に跳ね上がる（ストロボ）のを防ぎ、ふくらむように明るくする |
+| `Openfloor` | `0.5` | **冒頭の持ち上げ**: 再生開始（とループ）から `Openhold` 秒の間、`Levelfloor` をこの値まで上げる |
+| `Opengain` | `1.8` | 冒頭の持ち上げの間、全体の明るさ（露出）に掛ける倍率。**下限ではなく倍率**なので、拍の明暗の比はそのまま保たれる |
+| `Openhold` / `Openfade` | `8` / `6` | 持ち上げを保つ時間と、smoothstep で音楽どおりの明るさに戻す時間 [s]（既定で 14 s で完全に戻る） |
+| `Wallfloor` | `0.1` | 反射 1 回が壁に残す最低のエネルギー（0〜1）。静かな部分でも、音が反射している壁の輪郭が暗闇に消えすぎない |
 
 > **ストロボ感の解消**: 以前は `kick` が生きている粒子すべての明るさを 1 フレームで最大 2.5 倍にし、全体の明るさも音量に 0.12 s で追従していたため、
 > 拍のたびに画面全体の平均輝度が 1 フレームで 5〜9 倍に跳ね上がっていた（`movieout.2.mov` の 29 秒付近）。
@@ -827,6 +844,25 @@ HUD を暗くしたことで、それまで明るい HUD が画面平均を底�
 粒子は音に合わせて増減するので、明るくすると大音量側がより明るくなり明暗比は上がる。一方で拍の立ち上がりも強くなり、
 ストロボ感は上限 2.5× に近づく。`Flowgain` をこれ以上上げる場合は `tf24-av-check` のストロボ感を必ず確認する（超えたら `Flashgain` を下げる）。
 
+冒頭・静かな区間の底上げと、立体感を強めるカメラ（低い斜め前方で寄って広角、俯瞰で引く）・基準線の強調を加えた後（既定値・60 fps）:
+
+| 指標 | 直す前 | 直した後 |
+|---|---|---|
+| 冒頭 0〜5 秒の平均輝度（0〜255、秒ごと） | 0.32 / 0.57 / 0.56 / 0.94 / 0.87 | **1.09 / 1.77 / 1.85 / 2.63 / 2.47**（約 3 倍） |
+| 平均輝度（中央値） | 1.62 | **2.01** |
+| 発光率（中央値） | 1.13 % | 1.91 % |
+| 明暗比 | 2.13× | **2.02×**（目標 2× ぎりぎり） |
+| 音量追従 | 0.40（未達） | **0.535（初めて目標 0.5 を達成）** |
+| アタック追従 | 0.36 | 0.34 |
+| 白飛び（p95） | 0 % | 0 % |
+| ストロボ感（p99） | 2.30× | **2.06×** |
+
+最初は冒頭の露出を「下限」（`max(露出, 0.45)`）で持ち上げたが、拍の暗い側まで持ち上がって冒頭 10 秒の明暗比が 1.40× に落ちた。
+露出に掛ける「倍率」（`Opengain`）に変えて拍の比を保ち、`Flashgain` 5.0・`Loudweight` 0.95 で明暗比を 2× に戻している。
+カメラの低い視点は広角（80°）なので、盛り上がりの束が画面に占める面積が小さくなり、大音量フレームの平均輝度が下がる（明暗比が下がる側に働く）。
+`Wallfloor` は常に壁を光らせる成分なので、上げすぎると静かなフレームが明るくなって明暗比が下がる（0.2 で 1.88×）。
+さらに明るくしたい場合は `Opengain` / `Levelfloor` と一緒に `Flashgain` を上げ、`tf24-av-check` で明暗比とストロボ感を確認する。
+
 録画のコツ: Movie File Out TOP の Audio CHOP に `audio_in` を指定し、Audio Codec は **ALAC / PCM**（既定の MP3 は 44.1 kHz 以外を受け付けない）。
 `project.realTime = False` にして再生すると、処理が重くてもフレームを落とさず 60 fps で書き出せる。
 
@@ -845,11 +881,12 @@ HUD を暗くしたことで、それまで明るい HUD が画面平均を底�
 | TF24 での曲がりが分からない | `Steerradius` を広げる（1.2 → 2.0）、`Steer` を上げる |
 | 残像が長すぎる | `Traildecay` を下げる（0.70 → 0.6） |
 | 画面が常に灰色の霧になる | `Drag` を上げる（0.5 → 0.8）、`Lifescale` を下げる（0.7 → 0.5）、`Traildecay` を下げる |
-| 静かな部分が暗すぎる | `Levelfloor` を上げる（0.22 → 0.3）、`Loudweight` を下げる（0.9 → 0.6）、`Loudrange` を広げる（18 → 30）。明暗比を `tf24-av-check` で確認 |
+| 静かな部分が暗すぎる | `Levelfloor` を上げる（0.35 → 0.45）、`Wallfloor` を上げる（0.1 → 0.2）、`Loudweight` を下げる（0.9 → 0.6）、`Loudrange` を広げる（18 → 30）。明暗比を `tf24-av-check` で確認 |
 | 音の流れ（粒子）が壁の輪郭に負ける / 勝ちすぎる | `Flowgain` を上げる / 下げる（1.6）。壁側（`Wallglow` など）はそのまま |
 | ホールの輪郭が見えにくい | `Wallglow` を上げる（0.6 → 0.9）、`Wallafterglow` を上げる（0.94 → 0.96）、`Wallstroke` を延ばす（0.6 → 1.0） |
 | 床側が暗すぎる / 上下の差が弱い | `Heightfog` を下げる / 上げる（0.35）、`Heightfogh` で効く高さを変える（3 m） |
-| ビートが見えない | `Flashgain` を上げる（3.0 → 4.0）、`Flashage` を延ばす（0.25 → 0.4）、`Kickspeed` を上げる（0.6 → 1.0） |
+| 冒頭が暗い / 明るすぎる | `Opengain`（1.8 → 2.2 / 1.4）・`Openfloor`（0.5）・`Openhold` / `Openfade`（8 / 6 s。曲の静かなイントロの長さに合わせる） |
+| ビートが見えない | `Flashgain` を上げる（5.0 → 5.5）、`Flashage` を延ばす（0.25 → 0.4）、`Kickspeed` を上げる（0.6 → 1.0） |
 | 拍で画面全体がチカチカする | `Loudrise` を延ばす（0.15 → 0.25。全体が暗くなるので `Flowgain` で補う）、`Flashage` を短く（0.25 → 0.15）。`tf24-av-check` のストロボ感で確認 |
 | 音源マーカーの縁取りが黒い穴に見える | `Markeroutline` を下げる（0.8 → 0.4） |
 | 音と放出がずれる | `Avoffset` を `-1`〜`-3`（§2） |

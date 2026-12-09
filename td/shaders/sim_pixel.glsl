@@ -30,6 +30,8 @@ uniform vec4  uField;    // x curl amplitude, y curl frequency [1/m], z steer ra
 uniform vec4  uSpawn;    // x spawn rate [1/s], y cone half-angle [deg], z source radius [m], w streak time [s]
 uniform vec4  uDyn;      // x life scale, y brightness floor at silence 0..1, z level gamma, w attack flash gain
 uniform vec4  uKick;     // xyz attack kick 0..1 (1k, 2k, 4k: emission minus its lagged copy), w kick speed boost
+uniform vec4  uOpen;     // x opening lift 1 -> 0 (first seconds of the timeline), y brightness floor and z exposure
+                         // gain while lifted, w minimum wall-hit energy (quiet passages still trace the hall)
 uniform vec2  uLoud;     // x loudness of the audio being played 0..1, y how much it drives exposure 0..1
 uniform vec2  uFlash;    // x attack flash age [s]: only particles born within ~this time flash (no whole-hall strobe)
 uniform vec2  uWall;     // x wall-hit hold time [s] (glow decay), y unused
@@ -52,6 +54,12 @@ float rnd(uint seed) {
 
 float pick(vec3 v, int b) {
     return (b == 0) ? v.x : ((b == 1) ? v.y : v.z);
+}
+
+// global exposure: follows the loudness of the audio being played; scaled up (not floored) during the opening
+// lift, so the beat keeps the same loud / quiet ratio while the hall is already readable
+float exposure() {
+    return mix(1.0 - uLoud.y, 1.0, uLoud.x) * mix(1.0, uOpen.z, uOpen.x);
 }
 
 float potential(vec3 q, int k) {
@@ -192,7 +200,7 @@ void main() {
             }
             flash = 1.0;
             // remember the reflection point; energy follows the band level and what the speakers play
-            float e = (0.35 + 0.65 * pick(uMag, band)) * mix(1.0 - uLoud.y, 1.0, uLoud.x);
+            float e = max((0.35 + 0.65 * pick(uMag, band)) * exposure(), uOpen.w);
             H = vec4(p, max(H.w, clamp(e, 0.0, 1.0)));
         }
         flash *= exp(-uDt / 0.35);
@@ -209,8 +217,9 @@ void main() {
         float near = smoothstep(0.3, 1.5, length(p - uSrc));     // keep the source from blowing out
         float spdA = clamp(sp / (uMotion.x * 0.8), 0.0, 1.0);     // slow = faint
         // brightness follows the band level (silence -> uDyn.y) and flashes on attacks
-        float level = mix(uDyn.y, 1.0, pow(clamp(pick(uMag, band), 0.0, 1.0), uDyn.z));
-        level *= mix(1.0 - uLoud.y, 1.0, uLoud.x);   // global exposure follows what the speakers play
+        float lfloor = max(uDyn.y, uOpen.x * uOpen.y);
+        float level = mix(lfloor, 1.0, pow(clamp(pick(uMag, band), 0.0, 1.0), uDyn.z));
+        level *= exposure();   // global exposure follows what the speakers play (lifted at the opening)
         // the attack flash lights only the particles the attack just emitted (age ~ 0): the beat bursts out of
         // the source instead of the whole hall flashing at once
         float fresh = exp(-age / max(uFlash.x, 1e-3));

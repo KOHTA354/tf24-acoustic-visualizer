@@ -101,17 +101,26 @@ SCENE_PARS = [
     ("Look", "menu", "Camera", "Camera", ("overview", "section", "plan")),
     # contrast: short-lived particles, brightness that follows the music, flashes on attacks
     ("Dynamics", "float", "Lifescale", "Life Scale (x base life)", 0.7),
-    ("Dynamics", "float", "Levelfloor", "Brightness at Silence (0-1)", 0.22),
+    ("Dynamics", "float", "Levelfloor", "Brightness at Silence (0-1)", 0.35),
     ("Dynamics", "float", "Levelgamma", "Level Gamma", 1.8),
-    ("Dynamics", "float", "Flashgain", "Attack Flash Gain (newborn particles)", 3.7),
+    ("Dynamics", "float", "Flashgain", "Attack Flash Gain (newborn particles)", 5.0),
     ("Dynamics", "float", "Kickspeed", "Attack Speed Boost", 0.6),
     ("Dynamics", "float", "Kicklag", "Attack Decay (s)", 0.15),
     ("Dynamics", "float", "Flashage", "Attack Flash Particle Age (s)", 0.25),
     ("Dynamics", "float", "Loudrise", "Exposure Rise (s)", 0.15),
     ("Dynamics", "float", "Loudfall", "Exposure Fall (s)", 0.35),
     ("Dynamics", "float", "Traildecay", "Trail Decay (per frame)", 0.70),
-    ("Dynamics", "float", "Loudweight", "Exposure from Audio (0-1)", 0.9),
+    ("Dynamics", "float", "Loudweight", "Exposure from Audio (0-1)", 0.95),
     ("Dynamics", "float", "Loudrange", "Exposure Range (dB)", 18.0),
+    # opening lift: for Openhold s after the start of the timeline (and every loop) the brightness floor is held at
+    # least at Openfloor and the exposure is multiplied by Opengain (a gain, not a floor: the beat keeps its
+    # loud / quiet ratio), then both ease back to the music over Openfade s
+    ("Dynamics", "float", "Openfloor", "Opening Brightness Floor (0-1)", 0.5),
+    ("Dynamics", "float", "Opengain", "Opening Exposure Gain (x)", 1.8),
+    ("Dynamics", "float", "Openhold", "Opening Lift Hold (s)", 8.0),
+    ("Dynamics", "float", "Openfade", "Opening Lift Fade (s)", 6.0),
+    # every reflection leaves at least this much energy on the wall, so quiet passages still trace the hall
+    ("Dynamics", "float", "Wallfloor", "Wall Hit Energy at Silence (0-1)", 0.1),
 ]
 
 S = "op('scene').par."
@@ -119,6 +128,9 @@ WARM_EMIT = (
     "(sum(op('csv_chop')['emission_{b}'].vals) / max(1, op('csv_chop').numSamples)"
     " if me.time.frame < 1.5 and op('csv_chop')['emission_{b}'] is not None else 0.0)"
 )
+# opening lift weight: 1 for Openhold s from the start of the timeline, smoothstep down to 0 over Openfade s
+_OPEN_X = f"min(1.0, max(0.0, (me.time.seconds - {S}Openhold) / max(1e-3, {S}Openfade)))"
+OPEN_LIFT = f"(1.0 - {_OPEN_X} ** 2 * (3.0 - 2.0 * {_OPEN_X}))"
 SIM_UNIFORMS = [
     ("uDt", [f"1/{FPS}"]),
     ("uFrame", ["absTime.frame"]),
@@ -150,6 +162,7 @@ SIM_UNIFORMS += [
         [S + "Prewarm * (1.0 if me.time.frame < 1.5 else 0.0)"] + [WARM_EMIT.format(b=_b) for _b in ("1k", "2k", "4k")],
     ),
     ("uFlash", [S + "Flashage", "0"]),
+    ("uOpen", [OPEN_LIFT, S + "Openfloor", S + "Opengain", S + "Wallfloor"]),
 ]
 
 # exposure from the played audio: 0 at -Loudrange dBFS, 1 at 0 dBFS (max over channels of the frame RMS)
@@ -199,20 +212,27 @@ ROOT_PARS = [
     ("Track", "pulse", "Applytimeline", "Apply Timeline", None),
     ("Camera", "menu", "Cammode", "Camera Mode", ("orbit", "manual", "preset")),
     ("Camera", "float", "Orbitspeed", "Orbit Speed (deg/s, average)", 6.0),
-    # 32 +- 2 m / 11 +- 6 m (5 -> 17 m) / 60 deg, aimed 20 % of the way from the TF24 to the source at
-    # 1.5 m: the whole hall (16 corners) stays inside 90 % of the 16:9 frame at every orbit angle, height,
-    # breathing and drift phase, and the source -> TF24 pair stays near the centre
+    # low view 5 m / r 25 m / 80 deg <-> overview 17 m / r 37 m / 60 deg, aimed 20 % of the way from the TF24 to
+    # the source at 1.5 m: the whole hall (16 corners) stays inside 88 % of the 16:9 frame at every orbit angle,
+    # height, breathing and drift phase, and the source -> TF24 pair stays near the centre
     # (tests/test_td_assets.py::test_default_cameras_frame_hall)
-    ("Camera", "float", "Orbitradius", "Orbit Radius (m, centre of the breathing)", 32.0),
+    ("Camera", "float", "Orbitradius", "Orbit Radius (m, mid height)", 30.0),
     ("Camera", "float", "Orbitheight", "Orbit Height (m, centre of the drift)", 11.0),
     ("Camera", "float", "Orbitbob", "Height Drift (+- m)", 6.0),
     ("Camera", "float", "Orbitperiod", "Height Drift Period (s)", 40.0),
     # fit: the period becomes track length / n (n = whole cycles closest to Orbitperiod, >= 1), so every track opens
     # and ends on the overview (and loops seamlessly); free: Orbitperiod as is
     ("Camera", "menu", "Orbitfit", "Height Cycle", ("fit", "free")),
-    # radius breathing: closest while crossing the middle height, farthest at the low / high ends
-    # (twice per height period), so near particles and walls slide against the fogged far side
-    ("Camera", "float", "Orbitbreath", "Radius Breathing (+- m)", 2.0),
+    # height shape w = ((1 + cos phase) / 2) ^ Orbitlowdwell (1 overview .. 0 low view): > 1 stays longer low
+    ("Camera", "float", "Orbitlowdwell", "Low View Dwell (1 = cosine)", 1.6),
+    # radius and lens follow the height: low = close + wide (strong floor / wall perspective, near particles slide
+    # fast against the fogged far side), high = far + normal lens (the plan of the octagon)
+    ("Camera", "float", "Orbitdepth", "Radius Near Low / Far High (+- m)", 6.0),
+    ("Camera", "float", "Orbitlowfov", "Low View FOV (deg, horizontal)", 80.0),
+    # orbit angle at the (first) low point: 0 = on the TF24 side of the source -> TF24 axis, 45 = front oblique
+    ("Camera", "float", "Orbitlowangle", "Low View Angle (deg)", 45.0),
+    # small extra breathing on top (closest while crossing the middle height)
+    ("Camera", "float", "Orbitbreath", "Radius Breathing (+- m)", 1.0),
     # angle easing: speed x (1 + Orbitease cos 4a) -> quick past the front / side of the source -> TF24 axis,
     # slow around the 45 deg quarter views
     ("Camera", "float", "Orbitease", "Linger at Quarter Views (0-0.6)", 0.35),
@@ -226,7 +246,9 @@ ROOT_PARS = [
     ("Camera", "float", "Camfov", "Orbit / Manual FOV (deg, horizontal)", 60.0),
     # minimal look: depth fog, a near-invisible hall that only appears where sound reflects, point markers
     ("Look", "float", "Fog", "Distance Fog (0-1)", 0.85),
-    ("Look", "float", "Hallbase", "Hall Line Base Alpha (0-1)", 0.07),
+    # thin spatial references: the octagon outline and the 1 m floor grid (depth and floor slope at a glance)
+    ("Look", "float", "Hallbase", "Hall Line Base Alpha (0-1)", 0.10),
+    ("Look", "float", "Gridbase", "Floor Grid Alpha (0-1)", 0.06),
     # sound-flow particles / streaks only (the wall strokes have their own Wallglow)
     ("Look", "float", "Flowgain", "Flow Particle Brightness (x)", 2.3),
     ("Look", "float", "Wallglow", "Wall Reflection Glow (0-1)", 0.6),
@@ -264,8 +286,8 @@ MAG_MAX = "max(" + ", ".join(f"float(op('CTRL')['mag{_b}'])" for _b in ("1k", "2
 # line geometry: (geo, Script SOP callbacks, alpha expression, fog amount)
 LINE_GEOS = [
     ("geo_room", "hall_sop_py", "parent().par.Hallbase", 1.0),
-    ("geo_floor", "floor_grid_sop_py", "parent().par.Hallbase * 0.5", 1.0),
-    ("geo_paths", "markers_sop_py", "parent().par.Hallbase * 0.6", 1.0),
+    ("geo_floor", "floor_grid_sop_py", "parent().par.Gridbase", 1.0),
+    ("geo_paths", "markers_sop_py", "0.042", 1.0),
     # the source breathes with the dry audio being played and flashes on attacks ("sound radiates from here")
     ("geo_src", "markers_sop_py", f"parent().par.Markers * parent().par.Sourceglow * {SRC_PULSE}", 0.3),
     # the TF24 marker flashes sharply when the direct sound arrives (attack kick, squared = short and sharp)
@@ -282,7 +304,7 @@ HUD_CORNERS = {  # name: (align x, align y)
 }
 HUD_MARGIN = 22  # px
 CAMERA_OPS = {"orbit": "cam_orbit", "manual": "cam_manual", "preset": "cam"}
-MANUAL_CAM_POS = (22.63, 11.0, 22.63)  # on the default orbit circle (r = 32 m, centre height), 45 deg
+MANUAL_CAM_POS = (21.21, 11.0, 21.21)  # on the default orbit circle (r = 30 m, centre height), 45 deg
 ORBIT_TARGET = (0.0, 1.5, -1.6)  # Mic + Orbitlead * (Src - Mic) at Orbitaim (scene defaults)
 # orbit clock (seconds) and the camera height drift, as TD expressions on the orbit COMPs (parent() = root)
 ORBIT_T = "(me.time.seconds if parent().par.Orbitclock.eval() == 'timeline' else absTime.seconds)"
@@ -293,14 +315,18 @@ ORBIT_PERIOD = (
     " if parent().par.Orbitfit.eval() == 'fit' else max(1.0, parent().par.Orbitperiod.eval()))"
 )
 _PHASE = f"(2 * math.pi * {ORBIT_T} / {ORBIT_PERIOD})"
-# cos: the top (overview) at the start and the end of every cycle, the low oblique view half way
-ORBIT_Y = f"parent().par.Orbitheight + parent().par.Orbitbob * math.cos({_PHASE})"
-ORBIT_R = f"parent().par.Orbitradius + parent().par.Orbitbreath * math.cos(2 * {_PHASE})"
-# eased orbit angle [deg]: a = s + (e / 4) sin(4 s), s = t * Orbitspeed -> da/ds = 1 + e cos(4 s)
-ORBIT_A = (
-    f"({ORBIT_T} * parent().par.Orbitspeed + parent().par.Orbitease / 4 * 180 / math.pi"
-    f" * math.sin(math.radians(4 * {ORBIT_T} * parent().par.Orbitspeed)))"
+# height weight: 1 at the overview (start / end of every cycle), 0 at the low oblique view half way
+ORBIT_W = f"(max(0.0, (1 + math.cos({_PHASE})) / 2) ** parent().par.Orbitlowdwell)"
+ORBIT_Y = f"(parent().par.Orbitheight + parent().par.Orbitbob * (2 * {ORBIT_W} - 1))"
+ORBIT_R = (
+    f"(parent().par.Orbitradius + parent().par.Orbitdepth * (2 * {ORBIT_W} - 1)"
+    f" + parent().par.Orbitbreath * math.cos(2 * {_PHASE}))"
 )
+ORBIT_FOV = f"(parent().par.Camfov + (parent().par.Orbitlowfov - parent().par.Camfov) * (1 - {ORBIT_W}))"
+# eased orbit angle [deg]: a = s + (e / 4) sin(4 s), s = Orbitspeed (t - P / 2) + Orbitlowangle
+# -> da/ds = 1 + e cos(4 s), and the first low point (t = P / 2) looks from Orbitlowangle
+_ORBIT_S = f"(parent().par.Orbitspeed * ({ORBIT_T} - {ORBIT_PERIOD} / 2) + parent().par.Orbitlowangle)"
+ORBIT_A = f"({_ORBIT_S} + parent().par.Orbitease / 4 * 180 / math.pi * math.sin(math.radians(4 * {_ORBIT_S})))"
 # floating drift: two incommensurate slow sines per axis, (weight, period [s], phase) -> |drift| <= Orbitdrift
 ORBIT_DRIFT = {
     "x": ((0.6, 17.0, 0.3), (0.4, 29.0, 1.9)),
@@ -330,17 +356,29 @@ def height_period(root_pars, track_s=None):
     return track_s / max(1, round(track_s / period))
 
 
+def _orbit_w(t, rp, track_s=None):
+    """Height weight (mirrors ORBIT_W): 1 at the overview, 0 at the low oblique view."""
+    ph = 2 * math.pi * t / height_period(rp, track_s)
+    return max(0.0, (1 + math.cos(ph)) / 2) ** rp["Orbitlowdwell"], ph
+
+
+def orbit_fov(t, root_pars, track_s=None):
+    """Horizontal FOV [deg] of cam_orbit at clock t (mirrors ORBIT_FOV): wider at the low view."""
+    w, _ = _orbit_w(t, root_pars, track_s)
+    return root_pars["Camfov"] + (root_pars["Orbitlowfov"] - root_pars["Camfov"]) * (1 - w)
+
+
 def orbit_pose(t, root_pars, mic, src, track_s=None):
     """(eye, target) of cam_orbit at clock t [s]: mirrors the TD expressions (used by the framing tests).
 
     The pivot at the TF24 (floor level) turns by the eased angle; the camera sits on the pivot's local +Z at the
-    breathing radius and drifting height, plus the floating drift in the pivot's local frame."""
+    height-coupled radius and height, plus the floating drift in the pivot's local frame."""
     rp = root_pars
-    s = math.radians(t * rp["Orbitspeed"])
+    s = math.radians(rp["Orbitspeed"] * (t - height_period(rp, track_s) / 2) + rp["Orbitlowangle"])
     ang = s + rp["Orbitease"] / 4 * math.sin(4 * s)
-    ph = 2 * math.pi * t / height_period(rp, track_s)
-    y = rp["Orbitheight"] + rp["Orbitbob"] * math.cos(ph)
-    r = rp["Orbitradius"] + rp["Orbitbreath"] * math.cos(2 * ph)
+    w, ph = _orbit_w(t, rp, track_s)
+    y = rp["Orbitheight"] + rp["Orbitbob"] * (2 * w - 1)
+    r = rp["Orbitradius"] + rp["Orbitdepth"] * (2 * w - 1) + rp["Orbitbreath"] * math.cos(2 * ph)
     dx, dy, dz = (rp["Orbitdrift"] * _drift_value(a, t) for a in "xyz")
     lx, lz = dx, r + dz  # local -> world: rotation about +Y by ang
     eye = (mic[0] + lx * math.cos(ang) + lz * math.sin(ang), y + dy, mic[2] - lx * math.sin(ang) + lz * math.cos(ang))
@@ -910,7 +948,7 @@ def build_render(b, root, sels):
     b.set(orb, "ty", expr=f"{ORBIT_Y} + {drift_expr('y')}")
     b.set(orb, "tz", expr=f"{ORBIT_R} + {drift_expr('z')}")
     b.set(orb, "lookat", tgt.path if tgt else "")
-    _lens(b, orb, "parent().par.Camfov")
+    _lens(b, orb, ORBIT_FOV)
 
     render = _render_top(b, root, "render", geos, col0 + 3, row0)
     # wall-hit strokes in their own pass: build_post gives them a longer afterglow than the particle trails
