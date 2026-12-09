@@ -141,6 +141,7 @@ CSV を読む `csv_table` も Sync to File が On なので、パイプライン
 | Hall | `Hallcx`, `Hallcz`, `Hallr`, `Halla`, `Ceiling`, `Src`, `Mic` |
 | Motion / Field / Spawn | 速度・抵抗・反発・拡散 / カール・TF24 誘導 / 発生率・コーン角・筋の長さ、`Resetsim` |
 | Look | `Camera`（Overview / Section / Plan。`Cammode = Preset` のときに使う） |
+| Dynamics | メリハリ（無音で暗く、音で光る）: `Lifescale`, `Levelfloor`, `Levelgamma`, `Flashgain`, `Kickspeed`, `Kicklag`, `Traildecay`, `Loudweight`, `Loudrange`（§6-2） |
 
 ### macOS（Apple Silicon / Metal）について
 
@@ -260,7 +261,7 @@ IR の到来方向との整合（音源高 1.2 m の仮定で一次反射を予�
 | Hall | `Src` | XYZ | `0, 1.2, -8` |
 | Hall | `Mic` | XYZ | `0, 1.2, 0` |
 | Motion | `Speed` | Float | `6.5`（m/s） |
-| Motion | `Drag` | Float | `0.1`（1/s） |
+| Motion | `Drag` | Float | `0.5`（1/s。粒子が減速して消え、ホールに溜まらない） |
 | Motion | `Restitution` | Float | `0.75`（反発係数） |
 | Motion | `Diffuse` | Float | `0.35`（反射時の拡散 0〜1） |
 | Field | `Curlamp` | Float | `2.5` |
@@ -365,6 +366,9 @@ GPU が厳しい場合は解像度を **512 × 128**（65,536 粒子）に下げ
 | `uMotion` | `scene.par.Speed`, `Drag`, `Restitution`, `Diffuse` |
 | `uField` | `scene.par.Curlamp`, `Curlfreq`, `Steerradius`, `Steer` |
 | `uSpawn` | `scene.par.Spawnrate`, `Cone`, `Srcradius`, `Streak` |
+| `uDyn` | `scene.par.Lifescale`, `Levelfloor`, `Levelgamma`, `Flashgain` |
+| `uKick` | `op('KICK')['kick1k']`, `…kick2k`, `…kick4k`, `scene.par.Kickspeed` |
+| `uLoud` | `op('LOUD')['loud']`, `scene.par.Loudweight` |
 
 （`scene.par.X` は `op('scene').par.X` の略記。実際には `op('scene').par.Speed` のように書く。）
 
@@ -554,13 +558,70 @@ FOV: `cam_orbit` / `cam_manual` = `Camfov`（既定 60°）、プリセット `c
 | オペレータ | 設定 | 意図 |
 |---|---|---|
 | `trail_max` | Composite TOP、Operation = **Maximum** | 加算ではなく **最大値**。残像が積み上がって 1.0 に張り付くのを防ぐ |
-| `decay` | Level TOP、Brightness = `0.82 + 0.10 * op('CSV')['global_curl']`、Black Level `0.004` | 残響が強いほど軌跡が長く残る（0.82〜0.92）。Black Level で尾の底を切り、残像を消し切る |
+| `decay` | Level TOP、Brightness = `scene.par.Traildecay + 0.10 * op('CSV')['global_curl']`、Black Level `0.004` | 残響が強いほど軌跡が長く残る（既定 0.70〜0.80）。Black Level で尾の底を切り、残像を消し切る |
 | `fb` | Feedback TOP、Target TOP = `trail` | |
 | Bloom TOP | Threshold `0.8`、強さ `0.25`、半径は小 | 反射の `flash` だけが淡く滲む程度。白飛びさせない |
 | `grade` | Level TOP、Gamma `0.9` | 最終調整 |
 
 フィードバック系の TOP はすべて **16-bit float 以上**（Common ページ Pixel Format）にして、減衰のバンディングを防ぐ。
 カメラが動くと残像が「流れ」になる。止めて使う場合は、Brightness を少し下げると線が締まる。
+
+### 6-2. メリハリ（Dynamics ページ）— 無音は黒、音で光る
+
+古い粒子がホールに溜まると、画面が常に灰色の霧になり、音に反応した粒子が埋もれる。
+これを避けるため、粒子の寿命・明るさ・残像を音に合わせて変える。
+
+```
+[CTRL] ─► [Lag CHOP: emit_lag（上昇 Kicklag 秒 / 下降 0）]
+   └──────────────┴─► [Constant CHOP: kick] ─► [Null: KICK]   kick_b = min(1, 2·max(0, emit_b − emit_lag_b))
+[audio_in] ─► [Analyze CHOP: RMS] ─► [Constant: loud] ─► [Lag: 0.12 s 減衰] ─► [Null: LOUD]
+                                     loud = clip(1 + 20·log10(RMS) / Loudrange, 0, 1)
+```
+
+| パラメータ | 既定値 | 働き |
+|---|---|---|
+| `Drag`（Motion） | `0.5` | 減速。粒子が壁付近で失速して消え、ホールに溜まらない |
+| `Lifescale` | `0.7` | 帯域ごとの寿命（1k 7 s / 2k 5 s / 4k 2.5 s）に掛ける倍率 |
+| `Levelfloor` | `0.12` | 帯域レベル `magnitude_visual` が 0 のときの明るさ（無音でも完全には消さない） |
+| `Levelgamma` | `1.6` | 帯域レベル → 明るさのカーブ。大きいほど小さな音は暗く、大きな音だけ光る |
+| `Flashgain` | `1.5` | アタック（`kick`）で粒子を一瞬明るくする強さ |
+| `Kickspeed` | `0.6` | アタック時に生まれる粒子の初速の上乗せ（勢いよく飛び出す） |
+| `Kicklag` | `0.15` | `kick` の減衰時間 [s]（`emission` との差が縮む速さ） |
+| `Traildecay` | `0.70` | 残像の 1 フレームあたりの残り率（旧 0.82） |
+| `Loudweight` | `0.7` | **スピーカーで鳴っている音（原音）の音量**で全体の明るさを変える割合（0 で無効） |
+| `Loudrange` | `36` | `loud` が 0 になる音量 [dBFS 下限]。-36 dBFS 以下で最暗、0 dBFS で最明 |
+
+粒子の方向・発生は畳み込み後の CSV（TF24 で測った空間情報）で、全体の明るさは実際に聴こえる原音の音量で決める、という分担。
+明るさを CSV だけで決めると、CSV が帯域・対数圧縮・ホール残響を含むため、聴こえる音量との相関が 0.35〜0.48 程度に留まる。
+
+#### 数値チェック（`uv run tf24-av-check <動画>`）
+
+録画した音声付き動画から、メリハリと音への追従性を測って合否を出す（ffmpeg が必要）。
+
+```bash
+uv run tf24-av-check td/movieout.1.mov --json output/reports/av_check.json
+```
+
+| 指標 | 意味 | 目標 |
+|---|---|---|
+| 発光率（中央値） | 輝度 > 20/255 の画素の割合 | ≤ 25 % |
+| 明暗比 | 大音量 20 % のフレームの平均輝度 ÷ 小音量 20 % のフレームの平均輝度 | ≥ 2× |
+| 音量追従 | 音量 [dB] と平均輝度の相関（±0.25 s の遅延で最大の値と、その遅延） | ≥ 0.5 |
+| アタック追従 | 音量の立ち上がりと輝度の立ち上がりの相関（同上） | ≥ 0.2 |
+| 白飛び（p95） | 輝度 ≥ 250 の画素の割合 | ≤ 2 % |
+
+実測（`forever_test`、60 fps 録画）:
+
+| 指標 | 改善前（旧設定・30 fps 録画） | 改善後（既定値） |
+|---|---|---|
+| 発光率（中央値） | 40.8 %（小音量 42.3 % / 大音量 41.7 %） | **3.2 %**（小音量 2.0 % / 大音量 10.1 %） |
+| 明暗比 | 0.97× | **3.45×** |
+| 音量追従 | 0.05（遅延 +167 ms） | **0.48**（遅延 0 ms。目標 0.5 にわずかに届かない） |
+| アタック追従 | 0.12（遅延 +133 ms） | **0.63**（遅延 0 ms） |
+| 白飛び（p95） | 0.53 % | 0.01 % |
+
+録画のコツ: Movie File Out TOP の Audio CHOP に `audio_in` を指定し、Audio Codec は **ALAC / PCM**（既定の MP3 は 44.1 kHz 以外を受け付けない）。
+`project.realTime = False` にして再生すると、処理が重くてもフレームを落とさず 60 fps で書き出せる。
 
 ---
 
@@ -571,11 +632,14 @@ FOV: `cam_orbit` / `cam_manual` = `Camfov`（既定 60°）、プリセット `c
 | まだ塊っぽい・白い | `Spawnrate` を下げる（0.3 → 0.15）、シェーダーの `bandA` を下げる、点の大きさ（`geo_points` 内 Sphere SOP の半径）を `0.004` に |
 | 粒子が少なく寂しい | `Spawnrate` を上げる（〜0.8）、または GLSL の解像度を 1024 × 256 に |
 | 床反射が見えにくい | `Cammode` を Preset、`scene` の `Camera` を Section（カメラ B）に切り替える（Near で手前を切る）、`Restitution` を上げる（0.75 → 0.9） |
-| 壁まで届かない | `Speed` を上げる（6.5 → 8）/ `Drag` を下げる（0.1 → 0.05）/ 寿命（シェーダー内 `life`）を延ばす / `Cone` を広げる（65 → 80°） |
+| 壁まで届かない | `Speed` を上げる（6.5 → 8）/ `Drag` を下げる（0.5 → 0.3）/ `Lifescale` を上げる（0.7 → 1.0）/ `Cone` を広げる（65 → 80°） |
 | 壁に届くが反射が分からない | `Diffuse` を下げる（0.35 → 0.15、鏡面寄り）、`flash` の係数（シェーダー末尾の `0.5 * flash`）を上げる |
 | 流体感が弱い | `Curlamp` を上げる（2.5 → 4）、`Curlfreq` を下げる（大きな渦）／上げる（細かい渦） |
 | TF24 での曲がりが分からない | `Steerradius` を広げる（1.2 → 2.0）、`Steer` を上げる |
-| 残像が長すぎる | `decay` の Brightness を下げる |
+| 残像が長すぎる | `Traildecay` を下げる（0.70 → 0.6） |
+| 画面が常に灰色の霧になる | `Drag` を上げる（0.5 → 0.8）、`Lifescale` を下げる（0.7 → 0.5）、`Traildecay` を下げる |
+| 静かな部分が暗すぎる | `Levelfloor` を上げる（0.12 → 0.25）、`Loudweight` を下げる（0.7 → 0.5）、`Loudrange` を広げる（36 → 48） |
+| ビートが見えない | `Flashgain` を上げる（1.5 → 2.5）、`Kickspeed` を上げる（0.6 → 1.0）、`Kicklag` を短く（0.15 → 0.1） |
 | 音と放出がずれる | `Avoffset` を `-1`〜`-3`（§2） |
 
 ---

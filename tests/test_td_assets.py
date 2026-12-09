@@ -292,3 +292,25 @@ def test_hall_octagon_matches_shader_walls():
 def test_floor_reflection_point():
     q = _sop_module("markers_sop").floor_reflection_point((0.0, 1.2, -8.0), (0.0, 1.2, 0.0))
     assert q == pytest.approx((0.0, 0.0, -4.0))
+
+
+def test_dynamics_parameters_and_kick_channels():
+    sp = {p[2]: p[4] for p in BN.SCENE_PARS}
+    dyn = ("Lifescale", "Levelfloor", "Levelgamma", "Flashgain", "Kickspeed", "Kicklag", "Traildecay")
+    for name in dyn + ("Loudweight", "Loudrange"):
+        assert name in sp
+    assert 0.0 < sp["Lifescale"] <= 1.0 and 0.0 <= sp["Levelfloor"] < 1.0 and 0.0 < sp["Traildecay"] < 1.0
+    assert sp["Drag"] >= 0.5  # particles slow down and fade instead of filling the hall
+    kicks = {n for n, _ in BN.KICK_CHANNELS}
+    assert kicks == {"kick1k", "kick2k", "kick4k"}
+    for _, exprs in BN.SIM_UNIFORMS:
+        for ex in exprs:
+            for ch in re.findall(r"op\('KICK'\)\['(\w+)'\]", ex):
+                assert ch in kicks, ch
+    for _, ex in BN.KICK_CHANNELS:  # emission minus its lagged copy, never negative, capped at 1
+        assert "emit_lag" in ex and "max(0.0" in ex and ex.startswith("min(1.0")
+    src = (TD / "build_network.py").read_text(encoding="utf-8")
+    assert "par.Traildecay" in src and "lagCHOP" in src
+    # exposure follows the audio that is actually played (audio_in -> RMS -> dB over Loudrange)
+    assert "audio_mono" in BN.LOUD_EXPR and "Loudrange" in BN.LOUD_EXPR and "log10" in BN.LOUD_EXPR
+    assert dict(BN.SIM_UNIFORMS)["uLoud"] == ["float(op('LOUD')['loud'])", "op('scene').par.Loudweight"]

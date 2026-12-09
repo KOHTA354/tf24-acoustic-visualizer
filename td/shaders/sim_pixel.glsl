@@ -26,6 +26,9 @@ uniform vec3  uDir4k;
 uniform vec4  uMotion;   // x speed [m/s], y drag [1/s], z restitution, w diffuse 0..1
 uniform vec4  uField;    // x curl amplitude, y curl frequency [1/m], z steer radius [m], w steer strength
 uniform vec4  uSpawn;    // x spawn rate [1/s], y cone half-angle [deg], z source radius [m], w streak time [s]
+uniform vec4  uDyn;      // x life scale, y brightness floor at silence 0..1, z level gamma, w attack flash gain
+uniform vec4  uKick;     // xyz attack kick 0..1 (1k, 2k, 4k: emission minus its lagged copy), w kick speed boost
+uniform vec2  uLoud;     // x loudness of the audio being played 0..1, y how much it drives exposure 0..1
 
 layout(location = 0) out vec4 fragColor[TD_NUM_COLOR_BUFFERS];
 
@@ -87,7 +90,8 @@ void main() {
     // band by particle id: 25% 1k (skeleton), 50% 2k (lead), 25% 4k (accent)
     int band = (id < N / 4u) ? 0 : ((id < (N * 3u) / 4u) ? 1 : 2);
     vec3  dirB  = (band == 0) ? uDir1k : ((band == 1) ? uDir2k : uDir4k);
-    float life  = ((band == 0) ? 7.0 : ((band == 1) ? 5.0 : 2.5)) * mix(0.7, 1.3, rnd(id * 7u + 1u));
+    float life  = ((band == 0) ? 7.0 : ((band == 1) ? 5.0 : 2.5)) * uDyn.x * mix(0.7, 1.3, rnd(id * 7u + 1u));
+    float kick  = pick(uKick.xyz, band);
     float spdK  = (band == 0) ? 0.7 : ((band == 1) ? 1.0 : 1.4);
     float bandA = (band == 0) ? 0.35 : ((band == 1) ? 0.55 : 0.45);
 
@@ -113,7 +117,7 @@ void main() {
             vec3 d = normalize(axis * ct + (t1 * cos(ph) + t2 * sin(ph)) * st);
             vec3 j = vec3(rnd(seed + 31u), rnd(seed + 37u), rnd(seed + 41u)) * 2.0 - 1.0;
             p = uSrc + j * uSpawn.z;
-            v = d * uMotion.x * spdK * (0.6 + 0.8 * pick(uMag, band));
+            v = d * uMotion.x * spdK * (0.6 + 0.8 * pick(uMag, band)) * (1.0 + uKick.w * kick);  // attacks fly faster
             age = 0.0;
             flash = 0.0;
             alive = true;
@@ -181,7 +185,10 @@ void main() {
         float fade = smoothstep(0.0, 0.08, x) * (1.0 - smoothstep(0.55, 1.0, x));
         float near = smoothstep(0.3, 1.5, length(p - uSrc));     // keep the source from blowing out
         float spdA = clamp(sp / (uMotion.x * 0.8), 0.0, 1.0);     // slow = faint
-        a = near * fade * (bandA * (0.15 + 0.85 * spdA) + 0.5 * flash);
+        // brightness follows the band level (silence -> uDyn.y) and flashes on attacks
+        float level = mix(uDyn.y, 1.0, pow(clamp(pick(uMag, band), 0.0, 1.0), uDyn.z));
+        level *= mix(1.0 - uLoud.y, 1.0, uLoud.x);   // global exposure follows what the speakers play
+        a = near * fade * (bandA * (0.15 + 0.85 * spdA) + 0.5 * flash) * level * (1.0 + uDyn.w * kick);
     } else {
         v = vec3(0.0);
         flash = 0.0;

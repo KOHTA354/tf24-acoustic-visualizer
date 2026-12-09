@@ -19,6 +19,7 @@ dependencies = [
 tf24-td = "tf24_td.cli:main"
 tf24-td-report = "tf24_td.report:main"
 tf24-prepare-track = "tf24_td.prepare_track:main"
+tf24-av-check = "tf24_td.av_check:main"
 
 [build-system]
 requires = ["uv_build>=0.13.13,<0.14.0"]

@@ -81,7 +81,7 @@ SCENE_PARS = [
     ("Hall", "xyz", "Src", "Source", (0.0, 1.2, -8.0)),
     ("Hall", "xyz", "Mic", "TF24", (0.0, 1.2, 0.0)),
     ("Motion", "float", "Speed", "Speed (m/s)", 6.5),
-    ("Motion", "float", "Drag", "Drag (1/s)", 0.1),
+    ("Motion", "float", "Drag", "Drag (1/s)", 0.5),
     ("Motion", "float", "Restitution", "Restitution", 0.75),
     ("Motion", "float", "Diffuse", "Diffuse", 0.35),
     ("Field", "float", "Curlamp", "Curl Amplitude", 2.5),
@@ -94,6 +94,16 @@ SCENE_PARS = [
     ("Spawn", "float", "Streak", "Streak Time (s)", 0.04),
     ("Spawn", "pulse", "Resetsim", "Reset Simulation", None),
     ("Look", "menu", "Camera", "Camera", ("overview", "section", "plan")),
+    # contrast: short-lived particles, brightness that follows the music, flashes on attacks
+    ("Dynamics", "float", "Lifescale", "Life Scale (x base life)", 0.7),
+    ("Dynamics", "float", "Levelfloor", "Brightness at Silence (0-1)", 0.12),
+    ("Dynamics", "float", "Levelgamma", "Level Gamma", 1.6),
+    ("Dynamics", "float", "Flashgain", "Attack Flash Gain", 1.5),
+    ("Dynamics", "float", "Kickspeed", "Attack Speed Boost", 0.6),
+    ("Dynamics", "float", "Kicklag", "Attack Decay (s)", 0.15),
+    ("Dynamics", "float", "Traildecay", "Trail Decay (per frame)", 0.70),
+    ("Dynamics", "float", "Loudweight", "Exposure from Audio (0-1)", 0.7),
+    ("Dynamics", "float", "Loudrange", "Exposure Range (dB)", 36.0),
 ]
 
 S = "op('scene').par."
@@ -117,6 +127,23 @@ SIM_UNIFORMS += [
     ("uMotion", [S + "Speed", S + "Drag", S + "Restitution", S + "Diffuse"]),
     ("uField", [S + "Curlamp", S + "Curlfreq", S + "Steerradius", S + "Steer"]),
     ("uSpawn", [S + "Spawnrate", S + "Cone", S + "Srcradius", S + "Streak"]),
+    ("uDyn", [S + "Lifescale", S + "Levelfloor", S + "Levelgamma", S + "Flashgain"]),
+    ("uKick", [f"float(op('KICK')['kick{_b}'])" for _b in ("1k", "2k", "4k")] + [S + "Kickspeed"]),
+    ("uLoud", ["float(op('LOUD')['loud'])", S + "Loudweight"]),
+]
+
+# exposure from the played audio: 0 at -Loudrange dBFS, 1 at 0 dBFS (max over channels of the frame RMS)
+LOUD_EXPR = (
+    "max(0.0, min(1.0, 1.0 + 20.0 * math.log10(max(1e-5, max(c[0] for c in op('audio_mono').chans())))"
+    " / op('scene').par.Loudrange))"
+)
+
+# attack kick per band: emission minus a lagged copy (rises on the attack frame, decays over Kicklag seconds)
+KICK_GAIN = 2.0
+KICK_CHANNELS = [
+    (f"kick{_b}", f"min(1.0, {KICK_GAIN} * max(0.0, {_e} - {_lagged}))")
+    for _b in ("1k", "2k", "4k")
+    for _e, _lagged in [(f"float(op('CTRL')['emit{_b}'])", f"float(op('emit_lag')['emit{_b}'])")]
 ]
 
 # CTRL channels: TF24 [x_front, y_right, z_up] -> TD [X right, Y up, Z back] = (y, z, -x). No sign flip otherwise.
@@ -453,12 +480,43 @@ def build_sync(b, root):
     ctrl_null = b.create(root, "nullCHOP", "CTRL", col0 + 5, row0)
     b.connect(ctrl, ctrl_null)
 
+    # attack kick: emission minus a copy that rises slowly (Lag CHOP) and falls instantly
+    lag = b.create(root, "lagCHOP", "emit_lag", col0 + 5, row0 + 1)
+    b.connect(ctrl_null, lag)
+    b.set(lag, ("lag1", "lagup"), expr="op('scene').par.Kicklag")
+    b.set(lag, ("lag2", "lagdown"), 0.0)
+    kick = b.create(root, "constantCHOP", "kick", col0 + 6, row0 + 1)
+    b.seq_blocks(kick, ("const",), len(KICK_CHANNELS))
+    for i, (name, expr) in enumerate(KICK_CHANNELS):
+        b.set(kick, (f"const{i}name", f"name{i}"), name)
+        b.set(kick, (f"const{i}value", f"value{i}"), expr=expr)
+    kick_null = b.create(root, "nullCHOP", "KICK", col0 + 7, row0 + 1)
+    b.connect(kick, kick_null)
+
     audio = b.create(root, "audiofileinCHOP", "audio_in", col0, row0 + 2)
     b.set(audio, "file", expr="parent().par.Audiofile.eval()")
     b.set(audio, "playmode", menu=("Locked to Timeline", "locked"))
     out = b.create(root, ("audiodevoutCHOP", "audiodeviceoutCHOP"), "audio_out", col0 + 1, row0 + 2)
     b.connect(audio, out)
     b.set(out, "active", True, required=False)
+
+    # loudness of the audio actually played (dry source): RMS per frame -> 0..1 over Loudrange dB, fast release
+    rms = b.create(root, "analyzeCHOP", "audio_rms", col0, row0 + 3)
+    b.connect(audio, rms)
+    b.set(rms, "function", menu=("RMS Power", "rmspower"))
+    mono = b.create(root, "mathCHOP", "audio_mono", col0 + 1, row0 + 3)
+    b.connect(rms, mono)
+    b.set(mono, ("chopop", "combchops", "chanop"), menu=("Maximum", "max"), required=False)
+    loud = b.create(root, "constantCHOP", "loud", col0 + 2, row0 + 3)
+    b.seq_blocks(loud, ("const",), 1)
+    b.set(loud, ("const0name", "name0"), "loud")
+    b.set(loud, ("const0value", "value0"), expr=LOUD_EXPR)
+    loud_lag = b.create(root, "lagCHOP", "loud_lag", col0 + 3, row0 + 3)
+    b.connect(loud, loud_lag)
+    b.set(loud_lag, ("lag1", "lagup"), 0.0)
+    b.set(loud_lag, ("lag2", "lagdown"), 0.12)
+    loud_null = b.create(root, "nullCHOP", "LOUD", col0 + 4, row0 + 3)
+    b.connect(loud_lag, loud_null)
 
 
 def _top_format(b, o, label="32-bit float (RGBA)"):
@@ -677,7 +735,8 @@ def build_post(b, root, render):
     b.connect(fb, decay)
     b.set(fb, "top", trail.path if trail else "")
     b.set(comp, "operand", menu=("Maximum", "max"))
-    b.set(decay, ("brightness1", "brightness"), expr="0.82 + 0.10 * float(op('CSV')['global_curl'])")
+    decay_expr = "op('scene').par.Traildecay + 0.10 * float(op('CSV')['global_curl'])"
+    b.set(decay, ("brightness1", "brightness"), expr=decay_expr)
     b.set(decay, "blacklevel", 0.004, required=False)
     for o in (comp, trail, fb, decay):
         _top_format(b, o, "16-bit float (RGBA)")
