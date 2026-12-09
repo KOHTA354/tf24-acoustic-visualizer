@@ -77,7 +77,7 @@ def test_ctrl_channels_cover_sim_uniforms_and_use_td_axes():
 def test_scene_parameters():
     names = [p[2] for p in BN.SCENE_PARS]
     assert len(names) == len(set(names))
-    for required in ("Hallcx", "Hallcz", "Hallr", "Halla", "Ceiling", "Avoffset", "Trackname", "Src", "Mic"):
+    for required in ("Hallcx", "Hallcz", "Hallr", "Halla", "Ceiling", "Src", "Mic"):
         assert required in names
     for name in names:  # TouchDesigner custom parameter names: capitalised, then lowercase/digits only
         assert re.fullmatch(r"[A-Z][a-z0-9]*", name), name
@@ -96,6 +96,55 @@ def test_root_camera_parameters():
     assert pars["Orbitheight"][4] == 12.0
     assert pars["Camfov"][4] == 60.0
     assert BN.ORBIT_TARGET == next(p[4] for p in BN.SCENE_PARS if p[2] == "Mic")
+
+
+def test_root_track_parameters_match_prepare_track_outputs(tmp_path):
+    from tf24_td.prepare_track import td_relative
+
+    pars = {p[2]: p for p in BN.ROOT_PARS}
+    assert BN.ROOT_PARS[0][0] == "Track"  # first page on /project1/tf24
+    assert pars["Audiofile"][1] == "file" and pars["Csvfile"][1] == "file"
+    assert {"Avoffset", "Applytimeline"} <= set(pars)
+    # defaults = exactly what `tf24-prepare-track --out-name <DEFAULT_TRACK>` prints for TouchDesigner
+    name = BN.DEFAULT_TRACK
+    stereo = tmp_path / "data" / "processed" / f"{name}_stereo.wav"
+    csv = tmp_path / "output" / "td_timeline" / f"{name}_td_{BN.FPS}fps.csv"
+    assert pars["Audiofile"][4] == td_relative(stereo, tmp_path)
+    assert pars["Csvfile"][4] == td_relative(csv, tmp_path)
+
+
+def test_sync_operators_follow_track_parameters():
+    src = (TD / "build_network.py").read_text(encoding="utf-8")
+    assert "parent().par.Csvfile.eval()" in src
+    assert "parent().par.Audiofile.eval()" in src
+    assert "Trackname" not in src
+    assert "ROOT_PARS[" not in src  # look parameters up by name: page order changes
+    parexec = (TD / "scripts" / "track_parexec.py").read_text(encoding="utf-8")
+    assert "apply_timeline" in parexec and "paired_csv" in parexec
+
+
+def _load_script(name):
+    spec = importlib.util.spec_from_file_location(name, TD / "scripts" / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_paired_csv_finds_matching_timeline(tmp_path):
+    ts = _load_script("timeline_sync")
+    td_dir = tmp_path / "td"
+    td_dir.mkdir()
+    csv = tmp_path / "output" / "td_timeline" / "song_td_60fps.csv"
+    csv.parent.mkdir(parents=True)
+    csv.write_text("frame\n0\n")
+    # relative (as stored by the builder) stays relative; absolute (file dialog) stays absolute
+    assert ts.paired_csv("../data/processed/song_stereo.wav", str(td_dir)) == "../output/td_timeline/song_td_60fps.csv"
+    absolute = (tmp_path / "data" / "processed" / "song_stereo.wav").as_posix()
+    assert ts.paired_csv(absolute, str(td_dir)) == csv.as_posix()
+    # no CSV yet / not a pipeline output -> leave Csvfile alone
+    assert ts.paired_csv("../data/processed/other_stereo.wav", str(td_dir)) is None
+    assert ts.paired_csv("../data/processed/song.wav", str(td_dir)) is None
+    assert ts.paired_csv("/music/song_stereo.wav", str(td_dir)) is None
 
 
 def _rotate_xyz(v, rx, ry):

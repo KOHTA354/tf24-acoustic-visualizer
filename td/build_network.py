@@ -38,18 +38,26 @@ DEFAULT_TRACK = "test_track"
 FPS = 60
 SIM_RESOLUTION = (512, 256)  # 131,072 particles
 
+
+def track_files(name, prefix=".."):
+    """(audio, csv) written by `uv run tf24-prepare-track` / `tf24-td`, as seen from <repo>/td/*.toe."""
+    return (f"{prefix}/data/processed/{name}_stereo.wav", f"{prefix}/output/td_timeline/{name}_td_{FPS}fps.csv")
+
+
 SCRIPT_FILES = {
     "hall_sop_py": "scripts/hall_sop.py",
     "floor_grid_sop_py": "scripts/floor_grid_sop.py",
     "markers_sop_py": "scripts/markers_sop.py",
     "timeline_sync": "scripts/timeline_sync.py",
     "scene_parexec": "scripts/scene_parexec.py",
+    "track_parexec": "scripts/track_parexec.py",
     "cook_driver": "scripts/cook_driver.py",
     "manual_nav": "scripts/manual_nav.py",
 }
 # DAT type per script (default: Text DAT)
 DAT_TYPES = {
     "scene_parexec": ("parameterexecuteDAT", "parexecDAT"),
+    "track_parexec": ("parameterexecuteDAT", "parexecDAT"),
     "cook_driver": ("executeDAT",),
 }
 SHADER_FILES = {
@@ -59,11 +67,8 @@ SHADER_FILES = {
     "particle_pixel": "shaders/particle_pixel.glsl",
 }
 
-# (page, kind, name, label, default). kind: float | int | str | xyz | pulse | menu
+# (page, kind, name, label, default). kind: float | int | str | file | xyz | pulse | menu
 SCENE_PARS = [
-    ("Track", "str", "Trackname", "Track Name", DEFAULT_TRACK),
-    ("Track", "int", "Avoffset", "A/V Offset (frames)", 0),
-    ("Track", "pulse", "Applytimeline", "Apply Timeline", None),
     ("Hall", "float", "Hallcx", "Hall Center X", 0.5),
     ("Hall", "float", "Hallcz", "Hall Center Z", 0.0),
     ("Hall", "float", "Hallr", "Hall Half Width R", 11.5),
@@ -132,7 +137,12 @@ CAMERA_PRESETS = {
 # custom parameters on the root COMP (/project1/tf24) itself: camera mode + auto orbit
 # Cammode: orbit = cam_orbit circles the TF24, manual = cam_manual (free, mouse driven),
 #          preset = cam (scene Camera menu: overview / section / plan)
+# Track: Audiofile / Csvfile (file dialogs) switch the sound + CSV pair; the timeline end follows the CSV.
 ROOT_PARS = [
+    ("Track", "file", "Audiofile", "Audio File (<name>_stereo.wav)", track_files(DEFAULT_TRACK)[0]),
+    ("Track", "file", "Csvfile", "CSV File (<name>_td_60fps.csv)", track_files(DEFAULT_TRACK)[1]),
+    ("Track", "int", "Avoffset", "A/V Offset (frames)", 0),
+    ("Track", "pulse", "Applytimeline", "Apply Timeline", None),
     ("Camera", "menu", "Cammode", "Camera Mode", ("orbit", "manual", "preset")),
     ("Camera", "float", "Orbitspeed", "Orbit Speed (deg/s)", 6.0),
     # 29 m / 12 m / 60 deg: the whole hall (16 corners, floor to ceiling) stays inside 85 % of the
@@ -346,8 +356,8 @@ def add_custom_pars(comp, spec):
             p = pg.appendInt(name, label=label)[0]
             p.default = default
             p.val = default
-        elif kind == "str":
-            p = pg.appendStr(name, label=label)[0]
+        elif kind in ("str", "file"):
+            p = (pg.appendFile if kind == "file" else pg.appendStr)(name, label=label)[0]
             p.default = default
             p.val = default
         elif kind == "xyz":
@@ -367,6 +377,11 @@ def add_custom_pars(comp, spec):
 
 def build_scene(b, root):
     add_custom_pars(root, ROOT_PARS)
+    if not b.relative:  # .toe is not in <repo>/td: point the default track at absolute paths
+        defaults = track_files(DEFAULT_TRACK, b.media_prefix())
+        for p, path in zip((root.par.Audiofile, root.par.Csvfile), defaults, strict=True):
+            p.default = path
+            p.val = path
     scene = b.create(root, "baseCOMP", "scene", 0, 0)
     add_custom_pars(scene, SCENE_PARS)
     return scene
@@ -387,6 +402,13 @@ def build_text_dats(b, root):
         b.set(pe, ("valuechange",), True, required=False)
         b.set(pe, ("onpulse",), True, required=False)
         b.set(pe, ("active",), True, required=False)
+    tp = dats.get("track_parexec")
+    if tp is not None:
+        b.set(tp, "op", root.path)
+        b.set(tp, "pars", "Audiofile Csvfile Applytimeline")
+        b.set(tp, ("valuechange",), True, required=False)
+        b.set(tp, ("onpulse",), True, required=False)
+        b.set(tp, ("active",), True, required=False)
     cd = dats.get("cook_driver")
     if cd is not None:
         b.set(cd, "framestart", True)
@@ -395,10 +417,9 @@ def build_text_dats(b, root):
 
 
 def build_sync(b, root):
-    pre = b.media_prefix()
     col0, row0 = 4, 0
     table = b.create(root, "tableDAT", "csv_table", col0, row0)
-    b.set(table, "file", expr=f"'{pre}/output/td_timeline/' + op('scene').par.Trackname.eval() + '_td_{FPS}fps.csv'")
+    b.set(table, "file", expr="parent().par.Csvfile.eval()")
     b.set(table, "syncfile", True, required=False)  # auto-reload when the pipeline rewrites the CSV
 
     d2c = b.create(root, ("dattoCHOP",), "csv_chop", col0 + 1, row0)
@@ -410,7 +431,7 @@ def build_sync(b, root):
     idx = b.create(root, "constantCHOP", "frame_index", col0 + 1, row0 + 1)
     b.seq_blocks(idx, ("const",), 1)
     b.set(idx, ("const0name", "name0"), "index")
-    b.set(idx, ("const0value", "value0"), expr="me.time.frame - 1 + op('scene').par.Avoffset")
+    b.set(idx, ("const0value", "value0"), expr="me.time.frame - 1 + parent().par.Avoffset")
 
     look = b.create(root, "lookupCHOP", "csv_lookup", col0 + 2, row0)
     b.connect(idx, look, 0)
@@ -429,7 +450,7 @@ def build_sync(b, root):
     b.connect(ctrl, ctrl_null)
 
     audio = b.create(root, "audiofileinCHOP", "audio_in", col0, row0 + 2)
-    b.set(audio, "file", expr=f"'{pre}/data/processed/' + op('scene').par.Trackname.eval() + '_stereo.wav'")
+    b.set(audio, "file", expr="parent().par.Audiofile.eval()")
     b.set(audio, "playmode", menu=("Locked to Timeline", "locked"))
     out = b.create(root, ("audiodevoutCHOP", "audiodeviceoutCHOP"), "audio_out", col0 + 1, row0 + 2)
     b.connect(audio, out)
@@ -623,7 +644,8 @@ def build_render(b, root, sels):
     _lens(b, orb, "parent().par.Camfov")
 
     render = b.create(root, "renderTOP", "render", col0 + 3, row0)
-    names = [CAMERA_OPS[m] for m in ROOT_PARS[0][4]]
+    modes = next(p[4] for p in ROOT_PARS if p[2] == "Cammode")
+    names = [CAMERA_OPS[m] for m in modes]
     b.set(render, "camera", expr=f"{names}[parent().par.Cammode.menuIndex]")
     b.set(render, "geometry", " ".join(g.path for g in geos if g is not None))
     b.set(render, "lights", "", required=False)

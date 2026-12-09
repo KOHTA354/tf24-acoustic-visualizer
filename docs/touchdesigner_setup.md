@@ -19,7 +19,7 @@ TF24 パイプラインの出力を、**黒背景・白い微細粒子・建築�
 
 ### 手順
 
-1. パイプラインで WAV と CSV を作っておく（例: `uv run tf24-td --input data/raw/music/test_track.wav`）。
+1. 音源から「同期用 WAV ＋ TF24 CSV」のペアを作っておく（例: `uv run tf24-prepare-track data/raw/music/test_track.wav --out-name test_track`。詳細は次節）。
 2. TouchDesigner を起動し、空のプロジェクトを **`<repo>/td/tf24_viewer.toe`** として保存する（*File > Save As*）。
    以降の相対パス（`scripts/…`, `shaders/…`, `../output/…`, `../data/…`）はこの `.toe` の場所が基準になる。
 3. `/project1` に **Text DAT** を1つ置き、次のどちらかで `build_network.py` を読み込む。
@@ -39,6 +39,55 @@ Non-Commercial ライセンスでは Render TOP が最大 1280 × 1280 に制限
 
 `.toe`（と TouchDesigner が作る `tf24_viewer.1.toe` などの連番バックアップ）は `.gitignore` 済み。ネットワークは毎回スクリプトから再生成できる。
 
+### 音源の差し替え（任意の WAV / MP3 → 音声＋CSV ペア）
+
+TF24 の IR を畳み込んで CSV を作る処理（`tf24-td` と同じ）を、任意の音源ファイルに対して1コマンドで実行する。
+
+```bash
+uv run tf24-prepare-track ~/Music/new_track.mp3 --out-name new_track
+```
+
+`uv run python scripts/prepare_track.py <音源> --out-name <名前>` でも同じ処理を実行できる。
+
+| 項目 | 内容 |
+|---|---|
+| 入力 | WAV / MP3 / FLAC / AIFF / OGG。ステレオはモノラルに、48 kHz 以外は 48 kHz に変換する |
+| `--out-name` | 出力名 `<name>`（英数字・`_`・`-`。省略時は入力ファイル名から作る） |
+| 取り込んだ原音 | `data/raw/music/<name>.wav`（mono / 48 kHz） |
+| **`Audiofile` に指定** | `data/processed/<name>_stereo.wav`（畳み込み済み・確認用ステレオ。CSV と同じ長さ） |
+| **`Csvfile` に指定** | `output/td_timeline/<name>_td_60fps.csv` |
+| 検証用 | `data/processed/<name>_24ch.wav` |
+
+実行後に、TouchDesigner へ入れる相対パスが表示される。
+
+```
+TouchDesigner (/project1/tf24):
+  Audiofile = ../data/processed/new_track_stereo.wav
+  Csvfile   = ../output/td_timeline/new_track_td_60fps.csv
+```
+
+> 畳み込み後の音声は「原曲＋IR の長さ」になる（残響の尾が付く）。CSV の行数はこの長さに合わせて作られる。
+> 輪郭がはっきり見えるのは、アタックが明確で 1k / 2k / 4k 帯域にエネルギーがある音源（打楽器、ピアノ、ギターのカッティングなど）。
+> 低音だけのパッドや持続音は、方向も `emission` も変化が小さくなる。
+
+### 音源・CSV の切り替え（`/project1/tf24` の Track ページ）
+
+| パラメータ | 型 | 内容 |
+|---|---|---|
+| `Audiofile` | File | 同期用音声（`<name>_stereo.wav`）。`audio_in`（Audio File In CHOP）が参照する |
+| `Csvfile` | File | タイムライン CSV（`<name>_td_60fps.csv`）。`csv_table` が参照する |
+| `Avoffset` | Int | 音ズレ補正（フレーム） |
+| `Applytimeline` | Pulse | タイムライン範囲を CSV に合わせ直す（同じファイルを再生成したあとなど） |
+
+- 右端のフォルダアイコンからファイルを選ぶと、`track_parexec` が **CSV を読み直し、タイムラインの終了フレーム（`end` / `rangeend`）を
+  新しい CSV の行数に合わせる**。再生位置が新しい終了フレームより後ろなら 1 フレーム目に戻す。
+- **`Audiofile` だけ選べば足りる**: `data/processed/<name>_stereo.wav` を選ぶと、同じ `<name>` の
+  `output/td_timeline/<name>_td_60fps.csv` があれば `Csvfile` も自動で切り替わる。
+  対応する CSV がない場合や別の組み合わせにしたい場合は、`Csvfile` を手で指定する。
+- CSV が見つからない・空のときは Textport に `[tf24] CSV not found or empty` と出る（タイムラインは 1 フレームになる）。
+- 既定値は `test_track` のペア（`.toe` が `td/` 以外にある場合は絶対パス）。Run Script で作り直すと既定値に戻るので、
+  常用する曲はスクリプトの `DEFAULT_TRACK` を変えるか、`.toe` を保存して使う。
+
 ### 再実行（冪等）
 
 もう一度 Run Script すると `/project1/tf24` を **削除して作り直す**。手で変えたノードは消えるので、
@@ -55,8 +104,9 @@ Non-Commercial ライセンスでは Render TOP が最大 1280 × 1280 に制限
 | `hall_sop_py`（→ Script SOP） | `td/scripts/hall_sop.py` | 八角形ホールの床・天井の輪郭と縦の稜線 |
 | `floor_grid_sop_py`（→ Script SOP） | `td/scripts/floor_grid_sop.py` | 八角形に収めた 1 m 床グリッド |
 | `markers_sop_py`（→ Script SOP ×2） | `td/scripts/markers_sop.py` | 音源・TF24 のマーカー、実測ベクトルの針、直接音・床反射の経路 |
-| `timeline_sync`（Text DAT モジュール） | `td/scripts/timeline_sync.py` | タイムラインを 60 fps・CSV 行数に合わせる |
-| `scene_parexec`（Parameter Execute DAT） | `td/scripts/scene_parexec.py` | `Trackname` 変更・`Applytimeline`・`Resetsim` パルスへの反応 |
+| `timeline_sync`（Text DAT モジュール） | `td/scripts/timeline_sync.py` | タイムラインを 60 fps・CSV 行数に合わせる。音声ファイル名から対応する CSV を探す |
+| `scene_parexec`（Parameter Execute DAT） | `td/scripts/scene_parexec.py` | `scene` の `Resetsim` パルスへの反応 |
+| `track_parexec`（Parameter Execute DAT） | `td/scripts/track_parexec.py` | `Audiofile` / `Csvfile` の変更・`Applytimeline` で CSV を読み直し、タイムライン範囲を更新 |
 | `cook_driver`（Execute DAT） | `td/scripts/cook_driver.py` | 毎フレーム `OUT` と `sel_vel` をクックし、画面に表示していなくてもシミュレーションを進める。`manual_view` のドラッグを手動カメラへ渡す |
 | `manual_nav`（Text DAT モジュール） | `td/scripts/manual_nav.py` | 手動カメラのマウス操作（回転・パン・ズーム） |
 | — | `td/build_network.py` | ネットワーク全体の生成 |
@@ -65,8 +115,9 @@ Non-Commercial ライセンスでは Render TOP が最大 1280 × 1280 に制限
 TouchDesigner 側に即座に反映される（GLSL は再コンパイル、Script SOP は再クック）。
 構築スクリプトは実行前後でこれらのファイルの内容を比較し、万一 TouchDesigner 側から書き換わっていたら元に戻す。
 CSV を読む `csv_table` も Sync to File が On なので、パイプラインを再実行すると自動で読み直される（TD 上で表を編集しないこと）。
+同じ名前で作り直して行数が変わったときは `Applytimeline` を押す。
 
-### カメラ（`/project1/tf24` のパラメータ）
+### カメラ（`/project1/tf24` の Camera ページ）
 
 `Cammode` = **Orbit**（既定。TF24 を中心に自動周回）/ **Manual**（`manual_view` をマウスでドラッグ）/ **Preset**（`scene` の `Camera`）。
 周回は `Orbitspeed`（deg/s）・`Orbitradius`（m）・`Orbitheight`（m）・`Camfov`（画角）で調整する。詳細は §5-6。
@@ -75,7 +126,6 @@ CSV を読む `csv_table` も Sync to File が On なので、パイプライン
 
 | ページ | パラメータ |
 |---|---|
-| Track | `Trackname`（`<name>`、変更すると CSV・WAV・タイムラインが切り替わる）、`Avoffset`（音ズレ補正フレーム）、`Applytimeline` |
 | Hall | `Hallcx`, `Hallcz`, `Hallr`, `Halla`, `Ceiling`, `Src`, `Mic` |
 | Motion / Field / Spawn | 速度・抵抗・反発・拡散 / カール・TF24 誘導 / 発生率・コーン角・筋の長さ、`Resetsim` |
 | Look | `Camera`（Overview / Section / Plan。`Cammode = Preset` のときに使う） |
@@ -209,9 +259,9 @@ IR の到来方向との整合（音源高 1.2 m の仮定で一次反射を予�
 | Spawn | `Cone` | Float | `65`（度） |
 | Spawn | `Srcradius` | Float | `0.15`（m） |
 | Spawn | `Streak` | Float | `0.04`（s） |
-| Sync | `Avoffset` | Int | `0` |
 
 XYZ 型は内部名が `Srcx`, `Srcy`, `Srcz` のように展開される。
+音源・CSV・`Avoffset` は `scene` ではなく `/project1/tf24` の Track ページにある（最短セットアップの「音源・CSV の切り替え」参照）。
 
 ---
 
@@ -228,15 +278,15 @@ XYZ 型は内部名が `Srcx`, `Srcy`, `Srcz` のように展開される。
 
 | 対象 | 設定 |
 |---|---|
-| タイムライン | FPS `60` / Start `1` / End = CSV 行数（test_track: `877`）/ **Real Time On** |
-| Audio File In CHOP | File = `../data/processed/test_track_stereo.wav`、Play Mode = **Locked to Timeline** |
-| Table DAT | File = `../output/td_timeline/test_track_td_60fps.csv` |
+| タイムライン | FPS `60` / Start `1` / End = CSV 行数（test_track: `877`。`Csvfile` を変えると自動更新）/ **Real Time On** |
+| Audio File In CHOP | File = `parent().par.Audiofile`（既定 `../data/processed/test_track_stereo.wav`）、Play Mode = **Locked to Timeline** |
+| Table DAT | File = `parent().par.Csvfile`（既定 `../output/td_timeline/test_track_td_60fps.csv`） |
 | DAT to CHOP | Output = **Channel per Column** / First Row is = **Names** / First Column is = **Values** |
-| Constant CHOP `frame_index` | `index` = `me.time.frame - 1 + op('/project1/scene').par.Avoffset` |
+| Constant CHOP `frame_index` | `index` = `me.time.frame - 1 + parent().par.Avoffset` |
 | Lookup CHOP | Index Range = `0` 〜 `op('csv_chop').numSamples - 1` |
 
 確認: `op('CSV')['frame']` が常に `me.time.frame - 1` と一致すること。音が映像より遅れて聞こえる場合は `Avoffset` を `-1`〜`-3` にする。
-（パスは `.toe` を `td/` に保存した場合の相対パス。パイプライン再実行後は Table DAT / Audio File In を Reload。）
+（パスは `.toe` を `td/` に保存した場合の相対パス。同じファイルを再生成した後は `/project1/tf24` の `Applytimeline` を押す。）
 
 ---
 
