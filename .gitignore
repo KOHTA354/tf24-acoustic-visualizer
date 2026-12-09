@@ -11,6 +11,11 @@ output/
 # macOS
 .DS_Store
 
+# recordings and loose audio (keep the repo light: only docs/images/*.png are committed as visuals)
+*.mov
+*.mp4
+/*.wav
+
 # TouchDesigner project files (rebuilt by td/build_network.py) and autosave backups
 td/*.toe
 td/Backup/
