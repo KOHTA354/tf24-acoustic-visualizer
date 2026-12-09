@@ -186,14 +186,23 @@ ROOT_PARS = [
     ("Track", "int", "Avoffset", "A/V Offset (frames)", 0),
     ("Track", "pulse", "Applytimeline", "Apply Timeline", None),
     ("Camera", "menu", "Cammode", "Camera Mode", ("orbit", "manual", "preset")),
-    ("Camera", "float", "Orbitspeed", "Orbit Speed (deg/s)", 6.0),
-    # 32 m / 13 +- 5 m / 60 deg, aimed 20 % of the way from the TF24 to the source at 1.5 m: the whole hall
-    # (16 corners) stays inside 90 % of the 16:9 frame at every orbit angle and height, and the
-    # source -> TF24 pair stays near the centre (tests/test_td_assets.py::test_default_cameras_frame_hall)
-    ("Camera", "float", "Orbitradius", "Orbit Radius (m)", 32.0),
-    ("Camera", "float", "Orbitheight", "Orbit Height (m, centre of the drift)", 13.0),
-    ("Camera", "float", "Orbitbob", "Height Drift (+- m)", 5.0),
-    ("Camera", "float", "Orbitperiod", "Height Drift Period (s)", 45.0),
+    ("Camera", "float", "Orbitspeed", "Orbit Speed (deg/s, average)", 6.0),
+    # 32 +- 2 m / 11 +- 6 m (5 -> 17 m) / 60 deg, aimed 20 % of the way from the TF24 to the source at
+    # 1.5 m: the whole hall (16 corners) stays inside 90 % of the 16:9 frame at every orbit angle, height,
+    # breathing and drift phase, and the source -> TF24 pair stays near the centre
+    # (tests/test_td_assets.py::test_default_cameras_frame_hall)
+    ("Camera", "float", "Orbitradius", "Orbit Radius (m, centre of the breathing)", 32.0),
+    ("Camera", "float", "Orbitheight", "Orbit Height (m, centre of the drift)", 11.0),
+    ("Camera", "float", "Orbitbob", "Height Drift (+- m)", 6.0),
+    ("Camera", "float", "Orbitperiod", "Height Drift Period (s)", 40.0),
+    # radius breathing: closest while crossing the middle height, farthest at the low / high ends
+    # (twice per height period), so near particles and walls slide against the fogged far side
+    ("Camera", "float", "Orbitbreath", "Radius Breathing (+- m)", 2.0),
+    # angle easing: speed x (1 + Orbitease cos 4a) -> quick past the front / side of the source -> TF24 axis,
+    # slow around the 45 deg quarter views
+    ("Camera", "float", "Orbitease", "Linger at Quarter Views (0-0.6)", 0.35),
+    # low-frequency floating drift of the eye (and 40 % of it on the aim point), in metres
+    ("Camera", "float", "Orbitdrift", "Floating Drift (m)", 0.6),
     ("Camera", "float", "Orbitlead", "Aim Toward Source (0 TF24 - 1 source)", 0.2),
     ("Camera", "float", "Orbitaim", "Aim Height (m)", 1.5),
     # timeline: the camera move is part of the piece (same framing every playback / recording);
@@ -250,24 +259,59 @@ HUD_CORNERS = {  # name: (align x, align y)
 }
 HUD_MARGIN = 22  # px
 CAMERA_OPS = {"orbit": "cam_orbit", "manual": "cam_manual", "preset": "cam"}
-MANUAL_CAM_POS = (22.63, 13.0, 22.63)  # on the default orbit circle (r = 32 m, centre height), 45 deg
+MANUAL_CAM_POS = (22.63, 11.0, 22.63)  # on the default orbit circle (r = 32 m, centre height), 45 deg
 ORBIT_TARGET = (0.0, 1.5, -1.6)  # Mic + Orbitlead * (Src - Mic) at Orbitaim (scene defaults)
 # orbit clock (seconds) and the camera height drift, as TD expressions on the orbit COMPs (parent() = root)
 ORBIT_T = "(me.time.seconds if parent().par.Orbitclock.eval() == 'timeline' else absTime.seconds)"
-ORBIT_Y = (
-    "parent().par.Orbitheight + parent().par.Orbitbob"
-    f" * math.sin(2 * math.pi * {ORBIT_T} / max(1.0, parent().par.Orbitperiod.eval()))"
+_PHASE = f"(2 * math.pi * {ORBIT_T} / max(1.0, parent().par.Orbitperiod.eval()))"
+ORBIT_Y = f"parent().par.Orbitheight + parent().par.Orbitbob * math.sin({_PHASE})"
+ORBIT_R = f"parent().par.Orbitradius - parent().par.Orbitbreath * math.cos(2 * {_PHASE})"
+# eased orbit angle [deg]: a = s + (e / 4) sin(4 s), s = t * Orbitspeed -> da/ds = 1 + e cos(4 s)
+ORBIT_A = (
+    f"({ORBIT_T} * parent().par.Orbitspeed + parent().par.Orbitease / 4 * 180 / math.pi"
+    f" * math.sin(math.radians(4 * {ORBIT_T} * parent().par.Orbitspeed)))"
 )
+# floating drift: two incommensurate slow sines per axis, (weight, period [s], phase) -> |drift| <= Orbitdrift
+ORBIT_DRIFT = {
+    "x": ((0.6, 17.0, 0.3), (0.4, 29.0, 1.9)),
+    "y": ((0.6, 23.0, 2.4), (0.4, 37.0, 0.7)),
+    "z": ((0.6, 19.0, 4.1), (0.4, 31.0, 5.2)),
+}
+ORBIT_AIM_DRIFT = 0.4  # the aim point drifts 40 % as much as the eye (phase-shifted), so the view sways
+
+
+def _drift_value(axis, t, shift=0.0):
+    return sum(w * math.sin(2 * math.pi * t / per + ph + shift) for w, per, ph in ORBIT_DRIFT[axis])
+
+
+def drift_expr(axis, scale=1.0, shift=0.0):
+    """TD expression for the floating drift on one axis (mirrors _drift_value)."""
+    terms = " + ".join(
+        f"{w} * math.sin(2 * math.pi * {ORBIT_T} / {per} + {ph + shift})" for w, per, ph in ORBIT_DRIFT[axis]
+    )
+    return f"{scale} * parent().par.Orbitdrift * ({terms})"
 
 
 def orbit_pose(t, root_pars, mic, src):
-    """(eye, target) of cam_orbit at clock t [s]: mirrors the TD expressions (used by the framing tests)."""
+    """(eye, target) of cam_orbit at clock t [s]: mirrors the TD expressions (used by the framing tests).
+
+    The pivot at the TF24 (floor level) turns by the eased angle; the camera sits on the pivot's local +Z at the
+    breathing radius and drifting height, plus the floating drift in the pivot's local frame."""
     rp = root_pars
-    ang = math.radians(t * rp["Orbitspeed"])
-    y = rp["Orbitheight"] + rp["Orbitbob"] * math.sin(2 * math.pi * t / max(1.0, rp["Orbitperiod"]))
-    eye = (mic[0] + rp["Orbitradius"] * math.sin(ang), y, mic[2] + rp["Orbitradius"] * math.cos(ang))
-    lead = rp["Orbitlead"]
-    target = (mic[0] + lead * (src[0] - mic[0]), rp["Orbitaim"], mic[2] + lead * (src[2] - mic[2]))
+    s = math.radians(t * rp["Orbitspeed"])
+    ang = s + rp["Orbitease"] / 4 * math.sin(4 * s)
+    ph = 2 * math.pi * t / max(1.0, rp["Orbitperiod"])
+    y = rp["Orbitheight"] + rp["Orbitbob"] * math.sin(ph)
+    r = rp["Orbitradius"] - rp["Orbitbreath"] * math.cos(2 * ph)
+    dx, dy, dz = (rp["Orbitdrift"] * _drift_value(a, t) for a in "xyz")
+    lx, lz = dx, r + dz  # local -> world: rotation about +Y by ang
+    eye = (mic[0] + lx * math.cos(ang) + lz * math.sin(ang), y + dy, mic[2] - lx * math.sin(ang) + lz * math.cos(ang))
+    lead, k = rp["Orbitlead"], ORBIT_AIM_DRIFT * rp["Orbitdrift"]
+    target = (
+        mic[0] + lead * (src[0] - mic[0]) + k * _drift_value("x", t, 2.0),
+        rp["Orbitaim"] + k * _drift_value("y", t, 2.0),
+        mic[2] + lead * (src[2] - mic[2]) + k * _drift_value("z", t, 2.0),
+    )
     return eye, target
 
 
@@ -805,21 +849,27 @@ def build_render(b, root, sels):
     _lens(b, man, "parent().par.Camfov")
 
     # orbit: pivot at the TF24 (floor level) spins around Y; the camera sits on its local +Z axis, its height
-    # drifts slowly (Orbitbob / Orbitperiod), and it looks a little toward the source (Orbitlead, Orbitaim)
+    # drifts (Orbitbob / Orbitperiod), the radius breathes (Orbitbreath), the turn lingers at the quarter views
+    # (Orbitease), eye and aim float slightly (Orbitdrift), and it looks a little toward the source (Orbitlead)
     tgt = b.create(root, "nullCOMP", "orbit_target", col0 + 4, row0 + 7)
+    aim_drift = {a: drift_expr(a, ORBIT_AIM_DRIFT, 2.0) for a in "xyz"}
     for axis in "xz":
-        b.set(tgt, "t" + axis, expr=f"{S}Mic{axis} + parent().par.Orbitlead * ({S}Src{axis} - {S}Mic{axis})")
-    b.set(tgt, "ty", expr="parent().par.Orbitaim")
+        b.set(
+            tgt,
+            "t" + axis,
+            expr=f"{S}Mic{axis} + parent().par.Orbitlead * ({S}Src{axis} - {S}Mic{axis}) + {aim_drift[axis]}",
+        )
+    b.set(tgt, "ty", expr=f"parent().par.Orbitaim + {aim_drift['y']}")
     piv = b.create(root, "nullCOMP", "orbit_pivot", col0 + 4, row0 + 6)
     b.set(piv, "tx", expr="op('scene').par.Micx")
     b.set(piv, "ty", 0.0)
     b.set(piv, "tz", expr="op('scene').par.Micz")
-    b.set(piv, "ry", expr=f"{ORBIT_T} * parent().par.Orbitspeed")
+    b.set(piv, "ry", expr=ORBIT_A)
     orb = b.create(root, "cameraCOMP", CAMERA_OPS["orbit"], col0 + 5, row0 + 6)
     b.parent3d(orb, piv)
-    b.set(orb, "tx", 0.0)
-    b.set(orb, "ty", expr=ORBIT_Y)
-    b.set(orb, "tz", expr="parent().par.Orbitradius")
+    b.set(orb, "tx", expr=drift_expr("x"))
+    b.set(orb, "ty", expr=f"{ORBIT_Y} + {drift_expr('y')}")
+    b.set(orb, "tz", expr=f"{ORBIT_R} + {drift_expr('z')}")
     b.set(orb, "lookat", tgt.path if tgt else "")
     _lens(b, orb, "parent().par.Camfov")
 

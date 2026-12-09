@@ -199,12 +199,13 @@ def test_root_camera_parameters():
     assert set(modes) == set(BN.CAMERA_OPS) and {"orbit", "manual"} <= set(modes)
     assert pars["Orbitspeed"][4] == 6.0
     assert pars["Orbitradius"][4] == 32.0
-    assert pars["Orbitheight"][4] == 13.0
+    assert pars["Orbitheight"][4] == 11.0
     assert pars["Camfov"][4] == 60.0
     assert pars["Orbitclock"][4][0] == "timeline"  # same framing on every playback / recording
     sp = {p[2]: p[4] for p in BN.SCENE_PARS}
     rp = {p[2]: p[4] for p in BN.ROOT_PARS}
-    assert BN.orbit_pose(0.0, rp, sp["Mic"], sp["Src"])[1] == pytest.approx(BN.ORBIT_TARGET)
+    still = dict(rp, Orbitdrift=0.0)  # the aim point without the floating drift
+    assert BN.orbit_pose(0.0, still, sp["Mic"], sp["Src"])[1] == pytest.approx(BN.ORBIT_TARGET)
 
 
 def test_root_track_parameters_match_prepare_track_outputs(tmp_path):
@@ -328,15 +329,44 @@ def test_default_cameras_frame_hall():
 
     rp = {p[2]: p[4] for p in BN.ROOT_PARS}
     sp = {p[2]: p[4] for p in BN.SCENE_PARS}
-    period = rp["Orbitperiod"]
-    for t in np.linspace(0.0, 360.0 / rp["Orbitspeed"], 241):  # one full turn; t also sweeps the drift phase
-        for dt in (0.0, period / 4, period / 2, 3 * period / 4):
-            eye, tgt = BN.orbit_pose(t + dt, rp, sp["Mic"], sp["Src"])
-            assert _frame_extent(eye, tgt, rp["Camfov"]) <= 0.90, (t, dt)
-            assert np.abs(_ndc(eye, tgt, rp["Camfov"], [sp["Src"], sp["Mic"]])).max() <= 0.5, (t, dt)
+    for t in np.arange(0.0, 600.0, 0.25):  # 10 min: every angle x height x breathing x drift phase
+        eye, tgt = BN.orbit_pose(t, rp, sp["Mic"], sp["Src"])
+        assert _frame_extent(eye, tgt, rp["Camfov"]) <= 0.90, t
+        assert np.abs(_ndc(eye, tgt, rp["Camfov"], [sp["Src"], sp["Mic"]])).max() <= 0.5, t
     assert _frame_extent(BN.MANUAL_CAM_POS, BN.ORBIT_TARGET, rp["Camfov"]) <= 0.90
     lo, hi = rp["Orbitheight"] - rp["Orbitbob"], rp["Orbitheight"] + rp["Orbitbob"]
-    assert lo >= 6.0 and hi <= 20.0  # always looking down onto the floor (never edge-on), never a flat plan
+    assert 4.5 <= lo <= 5.5 and 16.0 <= hi <= 18.0  # low oblique view (floor / ceiling reflections) <-> overview
+    assert 35.0 <= rp["Orbitperiod"] <= 45.0
+
+
+def test_orbit_lingers_at_quarter_views_and_moves_smoothly():
+    """Faster past the front / side of the source -> TF24 axis, slower around 45 deg; no jumps or jitter."""
+    import math
+
+    import numpy as np
+
+    rp = {p[2]: p[4] for p in BN.ROOT_PARS}
+    sp = {p[2]: p[4] for p in BN.SCENE_PARS}
+    assert 0.2 <= rp["Orbitease"] <= 0.6 and 0.0 < rp["Orbitdrift"] <= 1.0 and 0.0 < rp["Orbitbreath"] <= 2.5
+    mic = sp["Mic"]
+    dt = 1 / 60
+    ts = np.arange(0.0, 360.0 / rp["Orbitspeed"], dt)
+    poses = [BN.orbit_pose(t, rp, mic, sp["Src"]) for t in ts]
+    eyes = np.array([e for e, _ in poses])
+    ang = np.unwrap(np.arctan2(eyes[:, 0] - mic[0], eyes[:, 2] - mic[2]))
+    rate = np.degrees(np.diff(ang)) / dt
+    deg = np.degrees(ang[:-1]) % 90.0
+    on_axis = rate[(deg < 5) | (deg > 85)].mean()
+    quarter = rate[np.abs(deg - 45) < 5].mean()
+    assert on_axis > 1.5 * quarter  # lingers on the quarter views
+    assert abs(np.degrees(ang[-1] - ang[0]) - 360.0) < 2.0  # same average turn rate as before
+    # smooth: per-frame eye step < 0.15 m and the step changes by < 1 mm frame to frame (no shake)
+    step = np.diff(eyes, axis=0)
+    assert np.linalg.norm(step, axis=1).max() < 0.15
+    assert np.linalg.norm(np.diff(step, axis=0), axis=1).max() < 1e-3
+    radius = np.hypot(eyes[:, 0] - mic[0], eyes[:, 2] - mic[2])
+    assert radius.max() - radius.min() > 2.0  # the radius breathes (parallax)
+    assert math.isclose(BN.orbit_pose(0.0, dict(rp, Orbitdrift=0.0), mic, sp["Src"])[1][1], rp["Orbitaim"])
 
 
 def test_preset_cameras_frame_hall():
@@ -350,9 +380,26 @@ def test_preset_cameras_frame_hall():
     assert src[0] < mic[0]  # plan: the fan reads left (source) -> right (TF24) across the wide frame
 
 
+def ORBIT_T_IN(expr):
+    return BN.ORBIT_T in expr
+
+
+def test_orbit_drift_expression_matches_python_mirror():
+    import math
+
+    for axis in "xyz":
+        expr = BN.drift_expr(axis, 0.4, 2.0).replace(BN.ORBIT_T, "T").replace("parent().par.Orbitdrift", "D")
+        for t in (0.0, 3.7, 41.0, 123.4):
+            got = eval(expr, {"math": math, "T": t, "D": 0.6})  # noqa: S307 - our own expression text
+            assert got == pytest.approx(0.4 * 0.6 * BN._drift_value(axis, t, 2.0))
+
+
 def test_orbit_expressions_follow_the_clock_and_drift():
     src = (TD / "build_network.py").read_text(encoding="utf-8")
-    assert 'expr=f"{ORBIT_T} * parent().par.Orbitspeed"' in src and "expr=ORBIT_Y" in src
+    assert 'b.set(piv, "ry", expr=ORBIT_A)' in src and "{ORBIT_Y} + {drift_expr('y')}" in src
+    assert "{ORBIT_R} + {drift_expr('z')}" in src
+    assert "Orbitease" in BN.ORBIT_A and "Orbitbreath" in BN.ORBIT_R
+    assert "parent().par.Orbitdrift" in BN.drift_expr("x") and ORBIT_T_IN(BN.drift_expr("y"))
     assert "me.time.seconds" in BN.ORBIT_T and "absTime.seconds" in BN.ORBIT_T and "Orbitclock" in BN.ORBIT_T
     assert "Orbitbob" in BN.ORBIT_Y and "math.sin" in BN.ORBIT_Y and "Orbitperiod" in BN.ORBIT_Y
     assert "parent().par.Orbitlead" in src and "parent().par.Orbitaim" in src

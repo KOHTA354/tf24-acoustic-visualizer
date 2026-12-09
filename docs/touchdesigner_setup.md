@@ -132,7 +132,7 @@ CSV を読む `csv_table` も Sync to File が On なので、パイプライン
 ### カメラ（`/project1/tf24` の Camera ページ）
 
 `Cammode` = **Orbit**（既定。TF24 を中心に自動周回）/ **Manual**（`manual_view` をマウスでドラッグ）/ **Preset**（`scene` の `Camera`）。
-周回は `Orbitspeed`（deg/s）・`Orbitradius`（m）・`Orbitheight` / `Orbitbob` / `Orbitperiod`（高さとそのゆっくりした上下）・`Orbitlead` / `Orbitaim`（注視点）・`Orbitclock`（タイムライン / 実時間）・`Camfov`（画角）で調整する。詳細は §5-6。
+周回は `Orbitspeed`（deg/s）・`Orbitradius` / `Orbitbreath`（距離とその呼吸）・`Orbitheight` / `Orbitbob` / `Orbitperiod`（高さとそのゆっくりした上下）・`Orbitease`（斜め 45° での滞在）・`Orbitdrift`（浮遊ドリフト）・`Orbitlead` / `Orbitaim`（注視点）・`Orbitclock`（タイムライン / 実時間）・`Camfov`（画角）で調整する。詳細は §5-6。
 
 ### 見た目・HUD（`/project1/tf24` の Look / HUD ページ）
 
@@ -534,11 +534,14 @@ Q = (Sx + (Mx − Sx)·t, 0, Sz + (Mz − Sz)·t)
 | パラメータ | 型 / 既定値 | 内容 |
 |---|---|---|
 | `Cammode` | Menu / **`Orbit`** | `Orbit`（自動周回）/ `Manual`（手動操作）/ `Preset`（下表 A〜C） |
-| `Orbitspeed` | Float / `6.0` | 周回の角速度（deg/s）。負の値で逆回り |
-| `Orbitradius` | Float / `32.0` | TF24 からの水平距離（m） |
-| `Orbitheight` | Float / `13.0` | カメラの高さ Y の中心（m） |
-| `Orbitbob` | Float / `5.0` | 高さのゆっくりした上下の振れ幅（± m）。既定で 8〜18 m を往復 |
-| `Orbitperiod` | Float / `45.0` | 上下の周期（s）。周回（60 s）とずらして、同じ構図が繰り返されにくくする |
+| `Orbitspeed` | Float / `6.0` | 周回の平均角速度（deg/s）。負の値で逆回り |
+| `Orbitradius` | Float / `32.0` | TF24 からの水平距離の中心（m） |
+| `Orbitbreath` | Float / `2.0` | 距離の呼吸（± m）。高さの 1 周期に 2 回、**中間の高さで最も近づき（30 m）、低い / 高い端で引く（34 m）**。手前の粒子・壁と、フォグで沈んだ奥との間に視差が生まれる |
+| `Orbitheight` | Float / `11.0` | カメラの高さ Y の中心（m） |
+| `Orbitbob` | Float / `6.0` | 高さの上下の振れ幅（± m）。既定で **5 m（低い斜め視点）〜 17 m（八角形全体の俯瞰）** を往復 |
+| `Orbitperiod` | Float / `40.0` | 上下の周期（s）。周回（60 s）とずらして、同じ構図が繰り返されにくくする |
+| `Orbitease` | Float / `0.35` | 斜め 45° 付近での滞在。角速度を `1 + Orbitease·cos(4·角度)` 倍にし、音源 → TF24 軸の真正面・真横（1.35 倍）を素早く通過し、斜め 45°（0.65 倍）をゆっくり回り込む。0 で等速 |
+| `Orbitdrift` | Float / `0.6` | 浮遊ドリフトの強さ（m）。カメラ位置に周期 17〜37 s のゆっくりした揺らぎ（各軸 ±`Orbitdrift` 以内）を足し、注視点にもその 40 % を足す。0 で機械的な円運動 |
 | `Orbitlead` | Float / `0.2` | 注視点を TF24 から音源の方へ寄せる割合（0 = TF24、1 = 音源） |
 | `Orbitaim` | Float / `1.5` | 注視点の高さ（m） |
 | `Orbitclock` | Menu / **`timeline`** | `timeline`: 周回・上下をタイムラインの時刻で決める（曲の同じ場面は毎回同じ構図。録画どうしを比べられる）/ `absolute`: 実時間（タイムライン停止中も回り続ける） |
@@ -549,29 +552,43 @@ Q = (Sx + (Mx − Sx)·t, 0, Sz + (Mz − Sz)·t)
 
 ```
 [Null COMP: orbit_pivot] ──(3D 親子)──► [Camera COMP: cam_orbit]  Look At = orbit_target
-  Translate = (Micx, 0, Micz)              Translate = (0, Orbitheight + Orbitbob·sin(2π·t / Orbitperiod), Orbitradius)
-  Rotate Y  = t * parent().par.Orbitspeed  （t = タイムラインの秒 or absTime の秒。Orbitclock で選ぶ）
-[Null COMP: orbit_target]  Translate = Mic + Orbitlead·(Src − Mic)、高さ Orbitaim（既定 (0, 1.5, −1.6)）
+  Translate = (Micx, 0, Micz)              Translate = (drift_x,
+  Rotate Y  = s + (Orbitease/4)·sin(4s)                 Orbitheight + Orbitbob·sin(φ) + drift_y,
+    s = t · Orbitspeed                                  Orbitradius − Orbitbreath·cos(2φ) + drift_z)
+                                           φ = 2π·t / Orbitperiod
+  （t = タイムラインの秒 or absTime の秒。Orbitclock で選ぶ）
+  drift_* = Orbitdrift · (0.6·sin(2π t / T1 + p1) + 0.4·sin(2π t / T2 + p2))   T = 17〜37 s（軸ごとに別）
+[Null COMP: orbit_target]  Translate = Mic + Orbitlead·(Src − Mic) + 0.4·drift、高さ Orbitaim（既定 (0, 1.5, −1.6)）
 
-[Camera COMP: cam_manual]  Translate (22.6, 13, 22.6)（周回円上 45°）← Look At も式もない
+[Camera COMP: cam_manual]  Translate (22.6, 11, 22.6)（周回円上 45°、中心の高さ）← Look At も式もない
 [Container COMP: manual_view]  Background TOP = OUT, 1280 × 720  ← ここをマウスで操作
 ```
 
 #### 自動周回（`Orbit`）
 
 `orbit_pivot`（TF24 の真下、床の高さ）が Y 軸回りに回り、その子の `cam_orbit` がピボットのローカル +Z 方向
-`Orbitradius` の位置を回る。高さは `Orbitheight ± Orbitbob` を `Orbitperiod` 秒でゆっくり往復する（見下ろし角 約 12°〜30°）。
-`cam_orbit` は TF24 から少し音源寄り（`Orbitlead`）の点を注視し、音源 → TF24 の組を画面中央に置く。既定値では 60 秒で 1 周する。
+`Orbitradius ± Orbitbreath` の位置を回る。高さは `Orbitheight ± Orbitbob` を `Orbitperiod` 秒でゆっくり往復する（見下ろし角 約 6°〜24°）。
+`cam_orbit` は TF24 から少し音源寄り（`Orbitlead`）の点を注視し、音源 → TF24 の組を画面中央に置く。既定値では平均 60 秒で 1 周する。
 
-既定の **半径 32 m・高さ 13 ± 5 m・水平画角 60°** は、どの周回角度・どの高さでも
-ホールの 16 頂点（床と天井の八角形）が 16:9 画面の 90 % 以内に収まり、音源と TF24 が画面の中央半分（|NDC| ≤ 0.5）に入る構図
-（`tests/test_td_assets.py::test_default_cameras_frame_hall` で検査）。床を真横から見る角度（粒子が細い帯になる）や真上（平板）にはならない。
+立体感を出すための 4 つの動き（すべてタイムラインの時刻だけで決まるので、録画は毎回同じになる）:
+
+- **高さの往復**（5 ↔ 17 m、40 s 周期）: 低い斜め視点では床・天井への反射と音の上下の広がりが、俯瞰では八角形全体の配置が見える。
+- **距離の呼吸**（30 ↔ 34 m）: 中間の高さで寄り、両端で引く。カメラの前後移動で手前と奥の粒子の動きに差（視差）が出る。
+- **斜め 45° での滞在**（`Orbitease`）: 奥行きが最も読める 4 つのクォータービューで遅く、音源 → TF24 軸の真正面・真横（前後が重なって平たく見える）を速く通過する。平均の周回速度は変わらない。
+- **浮遊ドリフト**（`Orbitdrift`）: 互いに割り切れない周期 17〜37 s のサイン波の和。1 フレームの移動は 15 cm 未満で、揺れ（フレームごとの速度変化）は 1 mm 未満。
+
+既定の **半径 32 ± 2 m・高さ 11 ± 6 m・水平画角 60°** は、上の 4 つの動きのどの組み合わせでも
+ホールの 16 頂点（床と天井の八角形）が 16:9 画面の 90 % 以内（実際は最大 88 %）に収まり、音源と TF24 が画面の中央半分（|NDC| ≤ 0.5）に入る構図
+（`tests/test_td_assets.py::test_default_cameras_frame_hall` で 10 分ぶん 0.25 s ごとに検査。
+`test_orbit_lingers_at_quarter_views_and_moves_smoothly` が 45° での減速と動きの滑らかさを検査）。
 
 | 見え方を変えたい | 調整 |
 |---|---|
+| 立体感をもっと強く / 落ち着かせたい | `Orbitbob`（6 → 7 / 3）・`Orbitbreath`（2 → 0）・`Orbitdrift`（0.6 → 1.0 / 0）。`Orbitbreath` を 2 より大きくすると引きの端でホールが見切れる |
+| 斜めでもっと止まる / 等速に戻す | `Orbitease` を上げる（0.35 → 0.6）/ 0 にする |
 | もっと寄りたい（粒子を大きく） | `Orbitradius` を下げる（32 → 22）。ホールの端は画面外に出る |
 | もっと遠近感を強く | `Camfov` を上げて（60 → 75）`Orbitradius` を下げる（32 → 24） |
-| 平面図っぽく見下ろす | `Orbitheight` を上げる（13 → 25） |
+| 平面図っぽく見下ろす | `Orbitheight` を上げる（11 → 25） |
 | 高さを変えずに一定の構図 | `Orbitbob` を 0 にする |
 | 壁の内側から | `Orbitradius` を 8〜9 にする（壁は TF24 から約 10〜12 m） |
 
@@ -705,6 +722,23 @@ uv run tf24-av-check td/movieout.1.mov --json output/reports/av_check.json
 音量追従は 0.40〜0.43 で目標 0.5 を下回る。カメラの周回角を固定して音源マーカーの有無を比べると 0.40（あり）/ 0.42（なし）で、
 差の大部分は **Orbit カメラの周回角**（`absTime` に連動し、録画ごとに画角が変わる）によるもの（前回の 0.51 も同じ設定のまま画角違い）。
 音量追従を比べるときは、`orbit_pivot` の Rotate Y を一時的に `me.time.seconds * parent().par.Orbitspeed` にして同じ画角で録画する。
+
+立体感のあるカメラ（高さ 5 ↔ 17 m・距離の呼吸・斜め 45° での滞在・浮遊ドリフト）にした後（ライティングは変えていない、既定値・60 fps）:
+
+| 指標 | 前のカメラ（`Flowgain` 1.6） | 新しいカメラ |
+|---|---|---|
+| 平均輝度（中央値） | 1.62 | 1.60 |
+| 発光率（中央値） | 1.57 % | 1.47 % |
+| 明暗比 | 2.24× | 2.27× |
+| 音量追従 | 0.41 | 0.41（目標 0.5 に届かない） |
+| アタック追従 | 0.41 | 0.42 |
+| 白飛び（p95） | 0 % | 0 % |
+| ストロボ感（p99） | 2.42× | **2.49×**（上限 2.5× ぎりぎり） |
+| 画面端 2 % に明るい画素（輝度 > 40） | — | 0 %（全フレーム） |
+
+ストロボ感の上位フレームは両方の録画で同じ拍（13.8 s、21.3 s、25.5 s、28.8 s など）に出ており、カメラの揺れではなく曲のアタックが原因。
+低い視点で音源の束を正面寄りに見る場面ではアタックの光が少し大きく写るぶん、2.42× → 2.49× に上がった。
+余裕が欲しい場合は `Flashgain` を下げる（4.0 → 3.7）。
 
 カメラ構図と拍のストロボ感を直した後（`Orbitclock = timeline` なので録画ごとの画角差はない）:
 
