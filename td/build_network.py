@@ -18,11 +18,14 @@ Parameter / operator names differ slightly between TouchDesigner builds, so ever
 list of candidates and records what it could not set in the report instead of aborting.
 """
 
+import math
 import os
 
 try:  # only available inside TouchDesigner
     import td
 except ImportError:  # imported by tests / linters
+    td = None
+if td is not None and not hasattr(td, "op"):  # the repo's own td/ folder imported as a package
     td = None
 
 # --------------------------------------------------------------------------------------------------
@@ -42,6 +45,7 @@ SCRIPT_FILES = {
     "timeline_sync": "scripts/timeline_sync.py",
     "scene_parexec": "scripts/scene_parexec.py",
     "cook_driver": "scripts/cook_driver.py",
+    "manual_nav": "scripts/manual_nav.py",
 }
 # DAT type per script (default: Text DAT)
 DAT_TYPES = {
@@ -125,6 +129,31 @@ CAMERA_PRESETS = {
     "plan": ((0.5, 40.0, 0.0), (-90.0, 0.0, 0.0)),
 }
 
+# custom parameters on the root COMP (/project1/tf24) itself: camera mode + auto orbit
+# Cammode: orbit = cam_orbit circles the TF24, manual = cam_manual (free, mouse driven),
+#          preset = cam (scene Camera menu: overview / section / plan)
+ROOT_PARS = [
+    ("Camera", "menu", "Cammode", "Camera Mode", ("orbit", "manual", "preset")),
+    ("Camera", "float", "Orbitspeed", "Orbit Speed (deg/s)", 6.0),
+    # 29 m / 12 m / 60 deg: the whole hall (16 corners, floor to ceiling) stays inside 85 % of the
+    # 16:9 frame from every orbit angle (see tests/test_td_assets.py::test_default_cameras_frame_hall)
+    ("Camera", "float", "Orbitradius", "Orbit Radius (m)", 29.0),
+    ("Camera", "float", "Orbitheight", "Orbit Height (m)", 12.0),
+    ("Camera", "float", "Camfov", "Orbit / Manual FOV (deg, horizontal)", 60.0),
+]
+CAMERA_OPS = {"orbit": "cam_orbit", "manual": "cam_manual", "preset": "cam"}
+MANUAL_CAM_POS = (20.5, 12.0, 20.5)  # on the default orbit circle (r = 29 m), 45 deg
+ORBIT_TARGET = (0.0, 1.2, 0.0)  # TF24 position (scene Mic default)
+
+
+def look_rotation(eye, target):
+    """(rx, ry) in degrees so a TD camera (looking down -Z, rotate order XYZ) at `eye` faces `target`."""
+    dx, dy, dz = (t - e for e, t in zip(eye, target, strict=True))
+    ry = math.degrees(math.atan2(-dx, -dz))
+    rx = math.degrees(math.atan2(dy, math.hypot(dx, dz)))
+    return rx, ry
+
+
 GRID_X, GRID_Y = 180, 150
 
 
@@ -192,6 +221,15 @@ class Builder:
             dst.inputConnectors[index].connect(src)
         except Exception as e:
             self.issue(dst.path, f"connect input {index} <- {src.name}: {e}")
+
+    def parent3d(self, child, parent):
+        """3D (transform) parenting: wire parent's COMP output into child's COMP input."""
+        if child is None or parent is None:
+            return
+        try:
+            child.inputCOMPConnectors[0].connect(parent)
+        except Exception as e:
+            self.issue(child.path, f"3D parent <- {parent.name}: {e}")
 
     # ---------- parameters ----------
     def _par(self, o, names):
@@ -295,11 +333,10 @@ def _restore_if_changed(td_dir, snap, b):
 # --------------------------------------------------------------------------------------------------
 
 
-def build_scene(b, root):
-    scene = b.create(root, "baseCOMP", "scene", 0, 0)
+def add_custom_pars(comp, spec):
     pages = {}
-    for page, kind, name, label, default in SCENE_PARS:
-        pg = pages.get(page) or scene.appendCustomPage(page)
+    for page, kind, name, label, default in spec:
+        pg = pages.get(page) or comp.appendCustomPage(page)
         pages[page] = pg
         if kind == "float":
             p = pg.appendFloat(name, label=label)[0]
@@ -326,6 +363,12 @@ def build_scene(b, root):
             p.menuLabels = [d.capitalize() for d in default]
             p.default = default[0]
             p.val = default[0]
+
+
+def build_scene(b, root):
+    add_custom_pars(root, ROOT_PARS)
+    scene = b.create(root, "baseCOMP", "scene", 0, 0)
+    add_custom_pars(scene, SCENE_PARS)
     return scene
 
 
@@ -443,6 +486,15 @@ def build_sim(b, root):
     return sels
 
 
+def _lens(b, cam, fov=40.0):
+    if isinstance(fov, str):
+        b.set(cam, "fov", expr=fov, required=False)
+    else:
+        b.set(cam, "fov", fov, required=False)
+    b.set(cam, "near", 0.1, required=False)
+    b.set(cam, "far", 200.0, required=False)
+
+
 def _blend(b, mat, additive=True, depth=True):
     b.set(mat, "blending", True)
     b.set(mat, ("srcblend", "srcblendfactor"), menu=("One",) if additive else ("Source Alpha",))
@@ -540,12 +592,39 @@ def build_render(b, root, sels):
         vals = [CAMERA_PRESETS[n][0][k] for n in order]
         b.set(cam, "t" + axis, expr=f"{vals}[op('scene').par.Camera.menuIndex]")
     b.set(cam, "lookat", target.path if target else "")
-    b.set(cam, "fov", 40.0, required=False)
-    b.set(cam, "near", 0.1, required=False)
-    b.set(cam, "far", 200.0, required=False)
+    _lens(b, cam)
+
+    # manual: free camera without Look At / expressions, so viewer mouse drags can edit it
+    man = b.create(root, "cameraCOMP", CAMERA_OPS["manual"], col0 + 3, row0 + 6)
+    rx, ry = look_rotation(MANUAL_CAM_POS, ORBIT_TARGET)
+    for axis, v in zip("xyz", MANUAL_CAM_POS, strict=True):
+        b.set(man, "t" + axis, v)
+    b.set(man, "rx", round(rx, 3))
+    b.set(man, "ry", round(ry, 3))
+    b.set(man, "rz", 0.0)
+    _lens(b, man, "parent().par.Camfov")
+
+    # orbit: pivot at the TF24 (floor level) spins around Y; the camera sits on its local +Z axis
+    tgt = b.create(root, "nullCOMP", "orbit_target", col0 + 4, row0 + 7)
+    b.set(tgt, "tx", expr="op('scene').par.Micx")
+    b.set(tgt, "ty", expr="op('scene').par.Micy")
+    b.set(tgt, "tz", expr="op('scene').par.Micz")
+    piv = b.create(root, "nullCOMP", "orbit_pivot", col0 + 4, row0 + 6)
+    b.set(piv, "tx", expr="op('scene').par.Micx")
+    b.set(piv, "ty", 0.0)
+    b.set(piv, "tz", expr="op('scene').par.Micz")
+    b.set(piv, "ry", expr="absTime.seconds * parent().par.Orbitspeed")
+    orb = b.create(root, "cameraCOMP", CAMERA_OPS["orbit"], col0 + 5, row0 + 6)
+    b.parent3d(orb, piv)
+    b.set(orb, "tx", 0.0)
+    b.set(orb, "ty", expr="parent().par.Orbitheight")
+    b.set(orb, "tz", expr="parent().par.Orbitradius")
+    b.set(orb, "lookat", tgt.path if tgt else "")
+    _lens(b, orb, "parent().par.Camfov")
 
     render = b.create(root, "renderTOP", "render", col0 + 3, row0)
-    b.set(render, "camera", cam.path if cam else "")
+    names = [CAMERA_OPS[m] for m in ROOT_PARS[0][4]]
+    b.set(render, "camera", expr=f"{names}[parent().par.Cammode.menuIndex]")
     b.set(render, "geometry", " ".join(g.path for g in geos if g is not None))
     b.set(render, "lights", "", required=False)
     b.set(render, "outputresolution", menu=("Custom Resolution", "custom"), required=False)
@@ -589,7 +668,25 @@ def build_post(b, root, render):
     b.set(grade, ("gamma1", "gamma"), 0.9, required=False)
     out = b.create(root, "nullTOP", "OUT", col0 + 4, row0)
     b.connect(grade, out)
+    build_manual_view(b, root, out, col0 + 4, row0 + 1.2)
     return out
+
+
+def build_manual_view(b, root, out, col, row):
+    """Container that shows OUT; with Viewer Active on, mouse drags drive cam_manual."""
+    view = b.create(root, "containerCOMP", "manual_view", col, row)
+    if view is None:
+        return None
+    b.set(view, "top", out.path if out else "")
+    b.set(view, "w", 1280)
+    b.set(view, "h", 720)
+    view.store("nav_dist", math.dist(MANUAL_CAM_POS, ORBIT_TARGET))
+    view.viewer = True
+    try:
+        view.activeViewer = True
+    except Exception:
+        b.issue(view.path, "turn on Viewer Active (+ at the bottom right of the node) by hand")
+    return view
 
 
 def build():

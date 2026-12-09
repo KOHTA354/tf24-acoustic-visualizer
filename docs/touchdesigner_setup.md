@@ -57,13 +57,19 @@ Non-Commercial ライセンスでは Render TOP が最大 1280 × 1280 に制限
 | `markers_sop_py`（→ Script SOP ×2） | `td/scripts/markers_sop.py` | 音源・TF24 のマーカー、実測ベクトルの針、直接音・床反射の経路 |
 | `timeline_sync`（Text DAT モジュール） | `td/scripts/timeline_sync.py` | タイムラインを 60 fps・CSV 行数に合わせる |
 | `scene_parexec`（Parameter Execute DAT） | `td/scripts/scene_parexec.py` | `Trackname` 変更・`Applytimeline`・`Resetsim` パルスへの反応 |
-| `cook_driver`（Execute DAT） | `td/scripts/cook_driver.py` | 毎フレーム `OUT` と `sel_vel` をクックし、画面に表示していなくてもシミュレーションを進める |
+| `cook_driver`（Execute DAT） | `td/scripts/cook_driver.py` | 毎フレーム `OUT` と `sel_vel` をクックし、画面に表示していなくてもシミュレーションを進める。`manual_view` のドラッグを手動カメラへ渡す |
+| `manual_nav`（Text DAT モジュール） | `td/scripts/manual_nav.py` | 手動カメラのマウス操作（回転・パン・ズーム） |
 | — | `td/build_network.py` | ネットワーク全体の生成 |
 
 各 DAT は **File = 相対パス**、**Sync to File = On** で読み込むので、エディタ（や Claude Code）でファイルを保存すると
 TouchDesigner 側に即座に反映される（GLSL は再コンパイル、Script SOP は再クック）。
 構築スクリプトは実行前後でこれらのファイルの内容を比較し、万一 TouchDesigner 側から書き換わっていたら元に戻す。
 CSV を読む `csv_table` も Sync to File が On なので、パイプラインを再実行すると自動で読み直される（TD 上で表を編集しないこと）。
+
+### カメラ（`/project1/tf24` のパラメータ）
+
+`Cammode` = **Orbit**（既定。TF24 を中心に自動周回）/ **Manual**（`manual_view` をマウスでドラッグ）/ **Preset**（`scene` の `Camera`）。
+周回は `Orbitspeed`（deg/s）・`Orbitradius`（m）・`Orbitheight`（m）・`Camfov`（画角）で調整する。詳細は §5-6。
 
 ### `scene` コンポーネントで操作するもの
 
@@ -72,7 +78,7 @@ CSV を読む `csv_table` も Sync to File が On なので、パイプライン
 | Track | `Trackname`（`<name>`、変更すると CSV・WAV・タイムラインが切り替わる）、`Avoffset`（音ズレ補正フレーム）、`Applytimeline` |
 | Hall | `Hallcx`, `Hallcz`, `Hallr`, `Halla`, `Ceiling`, `Src`, `Mic` |
 | Motion / Field / Spawn | 速度・抵抗・反発・拡散 / カール・TF24 誘導 / 発生率・コーン角・筋の長さ、`Resetsim` |
-| Look | `Camera`（Overview / Section / Plan） |
+| Look | `Camera`（Overview / Section / Plan。`Cammode = Preset` のときに使う） |
 
 ### macOS（Apple Silicon / Metal）について
 
@@ -336,7 +342,7 @@ GPU が厳しい場合は解像度を **512 × 128**（65,536 粒子）に下げ
 [Geometry COMP: geo_paths]    Script SOP（markers_sop.py: 直接音・床反射経路）+ Constant MAT（線, α 0.15）
 [Geometry COMP: geo_points]   Sphere SOP（半径 0.008）を sel_pos でインスタンス + GLSL MAT（points_vertex / particle_pixel）
 [Geometry COMP: geo_streaks]  Line SOP（0,0,0 → 0,0,−1）を sel_pos でインスタンス + GLSL MAT（streaks_vertex / particle_pixel）
-[Camera COMP: cam] + [Null COMP: target]
+[Camera COMP: cam_orbit / cam_manual / cam] + [Null COMP: orbit_pivot / orbit_target / target]（§5-6）
                     ▼
 [Render TOP: render]  1920×1080, Antialias 8x, Pixel Format 16-bit float, 背景 黒(α=1)
 ```
@@ -392,9 +398,72 @@ Q = (Sx + (Mx − Sx)·t, 0, Sz + (Mz − Sz)·t)
 頂点シェーダーが、粒子の位置から **速度の逆方向** に `速度 × Streak 秒`（6.5 m/s で 26 cm）だけ尾を伸ばし、
 尾に向かってアルファを 0 まで下げる。インスタンスの Rotate / Scale は使わない（パラメータ名の版差を避けるため）。
 
-### 5-6. カメラ（Camera COMP）
+### 5-6. カメラ（自動周回 / 手動操作 / プリセット）
 
-`Null COMP: target` をホールの中心 `(0.5, 4, 0)` に置き、Camera の **Look At = target** にすると、Translate を変えるだけで構図を切り替えられる。
+`/project1/tf24` 自身のカスタムパラメータ（Camera ページ）で、`render` が使うカメラを切り替える。
+
+| パラメータ | 型 / 既定値 | 内容 |
+|---|---|---|
+| `Cammode` | Menu / **`Orbit`** | `Orbit`（自動周回）/ `Manual`（手動操作）/ `Preset`（下表 A〜C） |
+| `Orbitspeed` | Float / `6.0` | 周回の角速度（deg/s）。負の値で逆回り |
+| `Orbitradius` | Float / `29.0` | TF24 からの水平距離（m） |
+| `Orbitheight` | Float / `12.0` | カメラの高さ Y（m） |
+| `Camfov` | Float / `60.0` | `cam_orbit` / `cam_manual` の水平画角（deg）。プリセットは 40° のまま |
+
+`render` の Camera パラメータは `['cam_orbit', 'cam_manual', 'cam'][parent().par.Cammode.menuIndex]` で連動する。
+自動回転の式と手動操作が同じカメラ上で競合しないよう、モードごとに別のカメラを持つ。
+
+```
+[Null COMP: orbit_pivot] ──(3D 親子)──► [Camera COMP: cam_orbit]  Look At = orbit_target
+  Translate = (Micx, 0, Micz)              Translate = (0, Orbitheight, Orbitradius)
+  Rotate Y  = absTime.seconds * parent().par.Orbitspeed
+[Null COMP: orbit_target]  Translate = Mic（TF24, 0, 1.2, 0）
+
+[Camera COMP: cam_manual]  Translate (20.5, 12, 20.5) / Rotate (-20.4, 45, 0)  ← Look At も式もない
+[Container COMP: manual_view]  Background TOP = OUT, 1280 × 720  ← ここをマウスで操作
+```
+
+#### 自動周回（`Orbit`）
+
+`orbit_pivot`（TF24 の真下、床の高さ）が Y 軸回りに回り、その子の `cam_orbit` がピボットのローカル +Z 方向
+`Orbitradius` の位置・高さ `Orbitheight` に乗って水平の円軌道を描く。`cam_orbit` は常に TF24 を注視する。
+既定値では 60 秒で 1 周する。
+
+既定の **半径 29 m・高さ 12 m（見下ろし約 20°）・水平画角 60°** は、ホールの 16 頂点（床と天井の八角形）が
+どの周回角度でも 16:9 画面の 85 % 以内に収まる「引き」の構図（`tests/test_td_assets.py` で検査）。
+40° のまま全体を収めると約 50 m 離れる必要があり、遠近感が弱く平板になるため、画角を少し広げて距離を縮めている。
+
+| 見え方を変えたい | 調整 |
+|---|---|
+| もっと寄りたい（粒子を大きく） | `Orbitradius` を下げる（29 → 20）。ホールの端は画面外に出る |
+| もっと遠近感を強く | `Camfov` を上げて（60 → 75）`Orbitradius` を下げる（29 → 22） |
+| 平面図っぽく見下ろす | `Orbitheight` を上げる（12 → 25） |
+| 壁の内側から | `Orbitradius` を 8〜9 にする（壁は TF24 から約 10〜12 m） |
+
+#### 手動操作（`Manual`）
+
+1. `Cammode` を `Manual` にする。
+2. `manual_view`（Container COMP）のノード右下の **＋（Viewer Active）** をオンにする（構築時にオン。
+   大きく表示したい場合はノードを右クリック → *View…* でフローティングウィンドウにする）。
+3. `manual_view` の中でドラッグする。
+
+| 操作 | 動き |
+|---|---|
+| 左ドラッグ | 注視点の周りを回る（横 = 方位、縦 = 仰角。仰角は ±89° で止まる） |
+| 中ドラッグ | パン（カメラと注視点を一緒に平行移動） |
+| 右ドラッグ | ズーム（上へドラッグで注視点に近づく） |
+
+注視点は最初は TF24（距離 31 m）。ドラッグの結果は `cam_manual` の Translate / Rotate に **定数として** 書き込まれるので、
+Parameter ウィンドウで数値を直接打ち込んでもよい（式を入れると操作で上書きされる）。
+
+> **カメラノード自体のビューアではなく `manual_view` を使う理由**: Camera COMP のノードビューアは独自の 3D ビューポート
+> （グリッドと軸が出る）で、そこでのドラッグは **そのビューの視点だけ** を動かし、`cam_manual` のパラメータ（＝ `render` の画）は変わらない。
+> `manual_view` のマウス入力を `cook_driver`（毎フレーム）が `td/scripts/manual_nav.py` に渡してカメラに反映している。
+
+#### プリセット（`Preset`）
+
+従来の固定構図。`Null COMP: target`（ホール中心 `(0.5, 4, 0)`）を `cam` の Look At にし、
+`scene` の `Camera` メニュー（Overview / Section / Plan）で Translate を切り替える。
 
 | プリセット | 見せたいもの | Translate | Rotate（Look At を使わない場合） | FOV |
 |---|---|---|---|---|
@@ -404,10 +473,7 @@ Q = (Sx + (Mx − Sx)·t, 0, Sz + (Mz − Sz)·t)
 
 断面カメラ B はホールの外（X = 30）から見るので、手前の壁の稜線が重なる。気になる場合は `Near` を `20` 程度にして手前半分を切る（断面図のように見える）。
 
-構築スクリプトでは `scene` の `Camera` メニュー（Overview / Section / Plan = A / B / C）で切り替わる（Translate と FOV が式で連動）。
-
-Near / Far = `0.1` / `100`。カメラワークは `Switch CHOP` などでプリセット間を補間するとよい。
-ゆっくり回り込むなら Rotate Y = `50.4 + 8 * sin(absTime.seconds * 0.05)`。
+FOV: `cam_orbit` / `cam_manual` = `Camfov`（既定 60°）、プリセット `cam` = 40°。Near / Far = `0.1` / `200`。
 
 ---
 
@@ -442,7 +508,7 @@ Near / Far = `0.1` / `100`。カメラワークは `Switch CHOP` などでプリ
 |---|---|
 | まだ塊っぽい・白い | `Spawnrate` を下げる（0.3 → 0.15）、シェーダーの `bandA` を下げる、点の大きさ（`geo_points` 内 Sphere SOP の半径）を `0.004` に |
 | 粒子が少なく寂しい | `Spawnrate` を上げる（〜0.8）、または GLSL の解像度を 1024 × 256 に |
-| 床反射が見えにくい | `scene` の `Camera` を Section（カメラ B）に切り替える（Near で手前を切る）、`Restitution` を上げる（0.75 → 0.9） |
+| 床反射が見えにくい | `Cammode` を Preset、`scene` の `Camera` を Section（カメラ B）に切り替える（Near で手前を切る）、`Restitution` を上げる（0.75 → 0.9） |
 | 壁まで届かない | `Speed` を上げる（6.5 → 8）/ `Drag` を下げる（0.1 → 0.05）/ 寿命（シェーダー内 `life`）を延ばす / `Cone` を広げる（65 → 80°） |
 | 壁に届くが反射が分からない | `Diffuse` を下げる（0.35 → 0.15、鏡面寄り）、`flash` の係数（シェーダー末尾の `0.5 * flash`）を上げる |
 | 流体感が弱い | `Curlamp` を上げる（2.5 → 4）、`Curlfreq` を下げる（大きな渦）／上げる（細かい渦） |

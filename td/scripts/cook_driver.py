@@ -5,12 +5,16 @@
 # (network editor showing another COMP, Perform mode without a window, ...).
 # Pulling OUT cooks render -> sel_pos/sel_col/sel_streak -> sim; sel_vel is pulled explicitly
 # because only fb_vel (a feedback target, which does not pull) depends on it.
+# It also feeds mouse drags in `manual_view` to the free camera (scripts/manual_nav.py).
 
 PULL = ("OUT", "sel_vel")
 
 
 def onFrameStart(frame):
     root = me.parent()
+    nav = root.op("manual_nav")
+    if nav is not None:
+        nav.module.update(root)
     for name in PULL:
         o = root.op(name)
         if o is not None:

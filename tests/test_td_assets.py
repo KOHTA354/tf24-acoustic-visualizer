@@ -83,6 +83,129 @@ def test_scene_parameters():
         assert re.fullmatch(r"[A-Z][a-z0-9]*", name), name
 
 
+def test_root_camera_parameters():
+    pars = {p[2]: p for p in BN.ROOT_PARS}
+    for name in pars:
+        assert re.fullmatch(r"[A-Z][a-z0-9]*", name), name
+    assert not set(pars) & {p[2] for p in BN.SCENE_PARS}
+    modes = pars["Cammode"][4]
+    assert modes[0] == "orbit"  # default
+    assert set(modes) == set(BN.CAMERA_OPS) and {"orbit", "manual"} <= set(modes)
+    assert pars["Orbitspeed"][4] == 6.0
+    assert pars["Orbitradius"][4] == 29.0
+    assert pars["Orbitheight"][4] == 12.0
+    assert pars["Camfov"][4] == 60.0
+    assert BN.ORBIT_TARGET == next(p[4] for p in BN.SCENE_PARS if p[2] == "Mic")
+
+
+def _rotate_xyz(v, rx, ry):
+    """Apply TD rotate order XYZ (X first, then Y) to a vector."""
+    import math
+
+    ax, ay = math.radians(rx), math.radians(ry)
+    x, y, z = v
+    y, z = y * math.cos(ax) - z * math.sin(ax), y * math.sin(ax) + z * math.cos(ax)
+    x, z = x * math.cos(ay) + z * math.sin(ay), -x * math.sin(ay) + z * math.cos(ay)
+    return x, y, z
+
+
+def test_manual_camera_faces_tf24():
+    eye, tgt = BN.MANUAL_CAM_POS, BN.ORBIT_TARGET
+    r = BN.ROOT_PARS
+    radius = next(p[4] for p in r if p[2] == "Orbitradius")
+    height = next(p[4] for p in r if p[2] == "Orbitheight")
+    assert eye[1] == height and (eye[0] ** 2 + eye[2] ** 2) ** 0.5 == pytest.approx(radius, abs=0.05)
+    rx, ry = BN.look_rotation(eye, tgt)
+    fwd = _rotate_xyz((0.0, 0.0, -1.0), rx, ry)  # TD cameras look down -Z
+    d = [t - e for e, t in zip(eye, tgt, strict=True)]
+    n = sum(c * c for c in d) ** 0.5
+    assert fwd == pytest.approx([c / n for c in d], abs=1e-9)
+
+
+def _frame_extent(eye, target, fov_deg, aspect=16 / 9):
+    """Largest |NDC| coordinate of the 16 hall corners seen from `eye` looking at `target`."""
+    import math
+
+    import numpy as np
+
+    sp = {p[2]: p[4] for p in BN.SCENE_PARS}
+    cx, cz, r, a, ceil = sp["Hallcx"], sp["Hallcz"], sp["Hallr"], sp["Halla"], sp["Ceiling"]
+    oct2 = [(r, a), (a, r), (-a, r), (-r, a), (-r, -a), (-a, -r), (a, -r), (r, -a)]
+    pts = np.array([[cx + x, y, cz + z] for x, z in oct2 for y in (0.0, ceil)])
+    eye, target = np.asarray(eye, float), np.asarray(target, float)
+    f = (target - eye) / np.linalg.norm(target - eye)
+    rt = np.cross(f, [0.0, 1.0, 0.0])
+    rt /= np.linalg.norm(rt)
+    up = np.cross(rt, f)
+    d = pts - eye
+    depth = d @ f
+    assert (depth > 0.1).all()
+    th = math.tan(math.radians(fov_deg) / 2)  # TD Camera: horizontal FOV
+    tv = th / aspect
+    return max(np.max(np.abs(d @ rt / depth)) / th, np.max(np.abs(d @ up / depth)) / tv)
+
+
+def test_default_cameras_frame_hall():
+    """Orbit (every angle) and manual start frame the whole hall with >= 15 % margin."""
+    import math
+
+    rp = {p[2]: p[4] for p in BN.ROOT_PARS}
+    tgt = BN.ORBIT_TARGET
+    for k in range(72):
+        t = 2 * math.pi * k / 72
+        eye = (tgt[0] + rp["Orbitradius"] * math.sin(t), rp["Orbitheight"], tgt[2] + rp["Orbitradius"] * math.cos(t))
+        assert _frame_extent(eye, tgt, rp["Camfov"]) <= 0.85, k
+    assert _frame_extent(BN.MANUAL_CAM_POS, tgt, rp["Camfov"]) <= 0.85
+
+
+def _nav():
+    spec = importlib.util.spec_from_file_location("manual_nav", TD / "scripts" / "manual_nav.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_manual_nav_forward_matches_look_rotation():
+    nav = _nav()
+    rx, ry = BN.look_rotation(BN.MANUAL_CAM_POS, BN.ORBIT_TARGET)
+    assert nav.forward(rx, ry) == pytest.approx(_rotate_xyz((0.0, 0.0, -1.0), rx, ry), abs=1e-9)
+
+
+def _focus(nav, pos, rot, dist):
+    return [p + dist * f for p, f in zip(pos, nav.forward(*rot), strict=True)]
+
+
+def test_manual_nav_tumble_and_zoom_keep_focus():
+    nav = _nav()
+    pos = BN.MANUAL_CAM_POS
+    rot = BN.look_rotation(pos, BN.ORBIT_TARGET)
+    dist = sum((a - b) ** 2 for a, b in zip(pos, BN.ORBIT_TARGET, strict=True)) ** 0.5
+    assert _focus(nav, pos, rot, dist) == pytest.approx(BN.ORBIT_TARGET, abs=1e-9)
+
+    p2, r2, d2 = nav.step(pos, rot, dist, 0.1, -0.05, "left")  # tumble: orbit around the focus
+    assert d2 == dist and r2 != rot
+    assert _focus(nav, p2, r2, d2) == pytest.approx(BN.ORBIT_TARGET, abs=1e-9)
+
+    p3, r3, d3 = nav.step(pos, rot, dist, 0.0, 0.2, "right")  # drag up = zoom in
+    assert d3 < dist and r3 == rot
+    assert _focus(nav, p3, r3, d3) == pytest.approx(BN.ORBIT_TARGET, abs=1e-9)
+
+    _, r4, d4 = nav.step(pos, (88.0, 0.0), dist, 0.0, 1.0, "left")  # pitch is clamped
+    assert r4[0] == nav.PITCH_LIMIT and d4 == dist
+
+
+def test_manual_nav_pan_moves_camera_and_focus_together():
+    nav = _nav()
+    pos = BN.MANUAL_CAM_POS
+    rot = BN.look_rotation(pos, BN.ORBIT_TARGET)
+    p2, r2, d2 = nav.step(pos, rot, 14.0, 0.1, 0.0, "middle")
+    assert r2 == rot and d2 == 14.0
+    shift = [b - a for a, b in zip(pos, p2, strict=True)]
+    fshift = [b - a for a, b in zip(_focus(nav, pos, rot, 14.0), _focus(nav, p2, r2, d2), strict=True)]
+    assert shift == pytest.approx(fshift, abs=1e-9)
+    assert sum(s * f for s, f in zip(shift, nav.forward(*rot), strict=True)) == pytest.approx(0.0, abs=1e-9)
+
+
 def _sop_module(name):
     spec = importlib.util.spec_from_file_location(name, TD / "scripts" / (name + ".py"))
     mod = importlib.util.module_from_spec(spec)
