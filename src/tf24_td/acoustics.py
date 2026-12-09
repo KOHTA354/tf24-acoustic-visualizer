@@ -97,6 +97,26 @@ def convolve_24ch(music: np.ndarray, ir: np.ndarray) -> np.ndarray:
     return peak_normalize(out)
 
 
+def direct_delay(ir: np.ndarray) -> int:
+    """IR の直接音到達遅延 [samples]: 全チャンネルのエネルギー和 sum_ch ir^2 が最大になるサンプル位置.
+
+    TF24 の実測 IR では約 960 samples（20 ms ≒ 音源〜TF24 の伝搬時間）。
+    """
+    if ir.ndim == 1:
+        ir = ir[:, None]
+    return int(np.argmax(np.sum(ir * ir, axis=1)))
+
+
+def compensate_delay(x: np.ndarray, delay: int) -> np.ndarray:
+    """畳み込み結果の先頭 `delay` サンプルを捨て、直接音を原音と同じ時刻に揃える.
+
+    原音のサンプル n の直接音は畳み込み後 n + delay に現れるため、トリミング後はサンプル n（フレーム n/hop）に来る。
+    """
+    if delay < 0:
+        raise ValueError(f"delay must be >= 0, got {delay}")
+    return x[delay:]
+
+
 def stereo_downmix(x24: np.ndarray, channel_dirs: np.ndarray, front_weight: float = 0.25) -> np.ndarray:
     """24ch を確認用ステレオへダウンミックス.
 

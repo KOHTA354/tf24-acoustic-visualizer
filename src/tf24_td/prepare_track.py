@@ -123,6 +123,8 @@ def main(argv: list[str] | None = None) -> int:
 
     seconds = res.n_samples / ac.FS
     print(f"[tf24-prepare-track] {args.input} -> {res.name} ({seconds:.3f} s, {res.n_frames} frames @ {args.fps}fps)")
+    delay_ms = res.delay_samples / ac.FS * 1000
+    print(f"  IR delay   : {res.delay_samples} samples ({delay_ms:.1f} ms) trimmed -> frame 0 = source time 0")
     print(f"  dry source : {res.music}")
     print(f"  CSV        : {res.csv}")
     print(f"  convolved  : {res.wav_stereo} (hall reverb, for checking) / {res.wav_24ch}")

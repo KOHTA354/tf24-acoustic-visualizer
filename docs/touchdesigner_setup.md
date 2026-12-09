@@ -6,7 +6,7 @@ TF24 パイプラインの出力を、**黒背景・白い微細粒子・建築�
 | 入力ファイル | 仕様 |
 |---|---|
 | `data/raw/music/<name>.wav` | 畳み込み前の原音（スピーカーで鳴らす）。test_track: 44.1 kHz / 2ch / 11.613 s |
-| `output/td_timeline/<name>_td_60fps.csv` | 畳み込み後の音から算出（粒子を動かす）。60 fps / 1行=1フレーム / 26列（test_track: 877 行 = 14.617 s） |
+| `output/td_timeline/<name>_td_60fps.csv` | 畳み込み後の音から算出（粒子を動かす）。60 fps / 1行=1フレーム / 26列（test_track: 876 行 = 14.600 s） |
 
 > **注意**: パラメータは **ラベル名** で示す。内部名・表示名はビルドで異なることがあるので、
 > 見つからない場合はパラメータにマウスを乗せて確認すること。GLSL は TouchDesigner 2023 以降（Vulkan / GLSL 4.60）を想定。
@@ -69,10 +69,15 @@ TouchDesigner (/project1/tf24):
   Csvfile   = ../output/td_timeline/new_track_td_60fps.csv   (convolved -> particles)
 ```
 
-> CSV は畳み込み後の長さ（原音＋IR 3 秒）で作られるため、タイムラインは原音より約 3 秒長い。
+> **直接音の遅延補正**: TF24 の IR では直接音が約 20 ms（960 samples）遅れて届く。CSV 生成時にこの遅延を
+> IR から自動検出し（全チャンネルのエネルギー和が最大の位置）、畳み込み後の信号の先頭をその分だけ削ってから解析する。
+> そのため CSV のフレーム 0 は原音の時刻 0 に揃い、**`Avoffset = 0` のまま原音のアタックと粒子の発生が同じフレームになる**
+> （実測: test_track はフレーム 37、forever_test はフレーム 9 の最初の強いアタックで `global_emission` が立ち上がる。補正前は 1 フレーム遅れていた）。
+> 確認用の `data/processed/<name>_stereo.wav` / `_24ch.wav` も同じだけ削ってあり、原音と同じ時刻に揃っている。
+>
+> CSV は畳み込み後の長さ（原音＋IR 3 秒−20 ms）で作られるため、タイムラインは原音より約 3 秒長い。
 > 原音が終わった後の約 3 秒は無音のまま、粒子だけがホールの残響に合わせて減衰していく。
-> TF24 の IR は直接音が約 20 ms（1.2 フレーム）遅れて届くため、粒子の反応は原音より約 1 フレーム遅れる。
-> 気になる場合は `Avoffset` を `1` にする（CSV を 1 フレーム先読みする）。
+> 遅延補正を入れる前に作った CSV は、`tf24-prepare-track` を再実行して作り直すこと。
 > 輪郭がはっきり見えるのは、アタックが明確で 1k / 2k / 4k 帯域にエネルギーがある音源（打楽器、ピアノ、ギターのカッティングなど）。
 > 低音だけのパッドや持続音は、方向も `emission` も変化が小さくなる。
 
@@ -285,7 +290,7 @@ XYZ 型は内部名が `Srcx`, `Srcy`, `Srcz` のように展開される。
 
 | 対象 | 設定 |
 |---|---|
-| タイムライン | FPS `60` / Start `1` / End = CSV 行数（test_track: `877`。`Csvfile` を変えると自動更新）/ **Real Time On** |
+| タイムライン | FPS `60` / Start `1` / End = CSV 行数（test_track: `876`。`Csvfile` を変えると自動更新）/ **Real Time On** |
 | Audio File In CHOP | File = `parent().par.Audiofile`（既定は原音 `../data/raw/music/test_track.wav`）、Play Mode = **Locked to Timeline** |
 | Table DAT | File = `parent().par.Csvfile`（既定 `../output/td_timeline/test_track_td_60fps.csv`） |
 | DAT to CHOP | Output = **Channel per Column** / First Row is = **Names** / First Column is = **Values** |

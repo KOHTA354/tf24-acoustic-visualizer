@@ -62,6 +62,34 @@ def test_exp_smooth_and_hold():
     np.testing.assert_allclose(dirs, np.tile([-1.0, 0, 0], (3, 1)))
 
 
+# --- IR direct-sound delay -------------------------------------------------------
+
+
+def test_direct_delay_finds_energy_peak_across_channels():
+    ir = np.zeros((1000, 24))
+    ir[123, :] = 0.8  # direct sound on every channel
+    ir[400, :5] = 1.0  # louder single reflection on a few channels only
+    assert ac.direct_delay(ir) == 123
+
+
+def test_compensate_delay_shifts_direct_sound_to_source_time():
+    music = np.zeros(2000)
+    music[500] = 1.0
+    ir = np.zeros((300, 24))
+    ir[120, :] = 1.0
+    y = ac.compensate_delay(ac.convolve_24ch(music, ir), ac.direct_delay(ir))
+    assert int(np.argmax(np.abs(y[:, 0]))) == 500
+    assert y.shape[0] == music.size + ir.shape[0] - 1 - 120
+    with pytest.raises(ValueError):
+        ac.compensate_delay(y, -1)
+
+
+@requires_ir
+def test_measured_ir_delay_is_about_20ms():
+    delay = ac.direct_delay(ac.load_ir(IR_PATH))
+    assert 0.015 * ac.FS <= delay <= 0.025 * ac.FS
+
+
 # --- end-to-end -------------------------------------------------------------------
 
 

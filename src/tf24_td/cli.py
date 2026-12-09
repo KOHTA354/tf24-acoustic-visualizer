@@ -25,6 +25,7 @@ class PipelineResult:
     csv: Path
     n_samples: int
     n_frames: int
+    delay_samples: int = 0  # IR direct-sound delay trimmed from the convolved signal
 
 
 def generate_dummy(path: Path, seconds: float = DUMMY_SECONDS, seed: int = 0) -> Path:
@@ -63,7 +64,9 @@ def run_pipeline(
     music = ac.load_music(input_wav)
     ir = ac.load_ir(ir_path)
 
-    x24 = ac.convolve_24ch(music, ir)
+    # 直接音の伝搬遅延を差し引き、畳み込み後の音（と CSV のフレーム 0）を原音の時刻に揃える
+    delay = ac.direct_delay(ir)
+    x24 = ac.compensate_delay(ac.convolve_24ch(music, ir), delay)
     wav_24ch = project_dir / "data" / "processed" / f"{name}_24ch.wav"
     wav_stereo = project_dir / "data" / "processed" / f"{name}_stereo.wav"
     ac.write_wav(wav_24ch, x24)
@@ -79,7 +82,7 @@ def run_pipeline(
 
     csv_path = project_dir / "output" / "td_timeline" / f"{name}_td_{fps}fps.csv"
     write_timeline(df, csv_path)
-    return PipelineResult(name, wav_24ch, wav_stereo, csv_path, x24.shape[0], n_frames)
+    return PipelineResult(name, wav_24ch, wav_stereo, csv_path, x24.shape[0], n_frames, delay)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -114,6 +117,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[tf24-td] 24ch WAV : {res.wav_24ch}")
     print(f"[tf24-td] stereo   : {res.wav_stereo}")
     print(f"[tf24-td] CSV      : {res.csv} ({res.n_frames} frames @ {args.fps}fps, {res.n_samples} samples)")
+    print(f"[tf24-td] IR direct-sound delay compensated: {res.delay_samples} samples")
     return 0
 
 

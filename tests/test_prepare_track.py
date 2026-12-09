@@ -98,6 +98,31 @@ def test_import_audio_leaves_existing_stereo_source_untouched(tmp_path):
     assert src.read_bytes() == before
 
 
+ATTACKS = (48000, 96000 + 200)  # source samples -> frames 60 and 120 (round(n / 800))
+
+
+@requires_ir
+def test_emission_starts_on_the_source_attack_frame(tmp_path):
+    """Avoffset = 0: the particles fire on the same frame as the attack in the dry source."""
+    rng = np.random.default_rng(0)
+    x = 1e-4 * rng.standard_normal(3 * 48000)
+    for n0 in ATTACKS:
+        burst = 4800
+        x[n0 : n0 + burst] += 0.5 * rng.standard_normal(burst) * np.exp(-np.arange(burst) / 1200)
+    src = tmp_path / "attacks.wav"
+    sf.write(str(src), x, 48000, subtype="FLOAT")
+    args = [str(src), "--out-name", "attacks", "--ir", str(IR_PATH), "--config-dir", str(CONFIG_DIR)]
+    assert main(args + ["--project-dir", str(tmp_path)]) == 0
+
+    df = pd.read_csv(tmp_path / "output" / "td_timeline" / "attacks_td_60fps.csv")
+    for n0 in ATTACKS:
+        k = round(n0 / 800)
+        for band in ("1k", "2k", "4k"):
+            e = df[f"emission_{band}"].to_numpy()
+            assert e[k - 3 : k].max() < 0.05, (band, n0)  # silent before the attack
+            assert e[k] > 0.5, (band, n0)  # fires on the attack frame itself
+
+
 def test_prepare_track_reports_missing_input(tmp_path, capsys):
     assert main([str(tmp_path / "nope.mp3")]) == 2
     assert "not found" in capsys.readouterr().err
