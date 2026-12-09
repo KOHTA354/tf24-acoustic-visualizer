@@ -1,12 +1,13 @@
 """`uv run tf24-prepare-track <audio> --out-name <name>`: 任意の音源 → TouchDesigner 用「音声＋TF24 CSV」ペア.
 
 WAV / MP3 / FLAC / AIFF / OGG など soundfile (libsndfile) が読める形式を受け付ける。
-入力は mono・48 kHz に変換して ``data/raw/music/<name>.wav`` に保存し、通常パイプライン（``tf24-td``）と
-同じ処理で次の 3 ファイルを作る:
+入力は畳み込み前の原音として ``data/raw/music/<name>.wav``（48 kHz・ステレオ）に保存し、通常パイプライン
+（``tf24-td``）と同じ処理で TF24 の IR を畳み込んで CSV を作る:
 
-- ``data/processed/<name>_stereo.wav``   … TouchDesigner の ``Audiofile`` に指定する同期用音声
-- ``output/td_timeline/<name>_td_60fps.csv`` … TouchDesigner の ``Csvfile`` に指定するタイムライン CSV
-- ``data/processed/<name>_24ch.wav``     … 24ch 畳み込み結果（検証用）
+- ``data/raw/music/<name>.wav``             … TouchDesigner の ``Audiofile``（スピーカーで鳴らす残響なしの原音）
+- ``output/td_timeline/<name>_td_60fps.csv`` … TouchDesigner の ``Csvfile``（畳み込み後の音で算出。粒子を動かす）
+- ``data/processed/<name>_stereo.wav``      … 畳み込み後の確認用ステレオ（ホール残響入り）
+- ``data/processed/<name>_24ch.wav``        … 24ch 畳み込み結果（検証用）
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +23,12 @@ import soundfile as sf
 
 from . import acoustics as ac
 from .cli import PipelineResult, run_pipeline
+
+
+@dataclass(frozen=True)
+class PreparedTrack(PipelineResult):
+    music: Path = Path()  # dry source played by TouchDesigner
+
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 TD_DIR_NAME = "td"  # TouchDesigner の .toe を置くフォルダ（相対パスの基準）
@@ -39,18 +47,30 @@ def validate_name(name: str) -> str:
 
 
 def import_audio(src: Path, dst: Path) -> float:
-    """任意形式の音源を mono / 48 kHz WAV として ``dst`` に保存し、長さ [s] を返す."""
+    """任意形式の音源を再生用の原音 WAV（48 kHz・2ch 以上）として ``dst`` に保存し、長さ [s] を返す.
+
+    チャンネル構成は保持する（モノラルは両スピーカーで鳴るよう 2ch に複製）。``src`` がすでに ``dst`` の
+    ステレオ WAV なら書き換えない（ユーザーが置いた原音を再エンコードしない）。CSV 側は常に mono 化して解析する。
+    """
+    src, dst = Path(src), Path(dst)
     try:
-        x = ac.load_music(src)  # mono 化 + 48 kHz へリサンプル
+        x, fs = sf.read(str(src), dtype="float64", always_2d=True)
     except sf.LibsndfileError as e:
         raise ValueError(f"音声ファイルを読めません（対応形式: WAV / MP3 / FLAC / AIFF / OGG）: {src}: {e}") from e
-    if x.size == 0:
+    if x.shape[0] == 0:
         raise ValueError(f"音声が空です: {src}")
+    same = dst.exists() and src.resolve() == dst.resolve()
+    if same and x.shape[1] >= 2:
+        return x.shape[0] / fs
+    if x.shape[1] == 1:
+        x = np.repeat(x, 2, axis=1)
+    if not same:
+        x, fs = ac.to_48k(x, fs), ac.FS
     peak = float(np.max(np.abs(x)))
     if peak > 1.0:  # MP3 デコード等でのオーバーを防ぐ（PCM_24 書き出し時のクリップ回避）
         x = x / peak
-    ac.write_wav(dst, x[:, None])
-    return x.size / ac.FS
+    ac.write_wav(dst, x, fs)
+    return x.shape[0] / fs
 
 
 def td_relative(path: Path, project_dir: Path) -> str:
@@ -66,14 +86,14 @@ def prepare_track(
     ir_path: Path = Path("data/raw/IR_0mm_24ch.wav"),
     config_dir: Path = Path("config"),
     project_dir: Path = Path("."),
-) -> PipelineResult:
+) -> PreparedTrack:
     input_path = Path(input_path)
     name = validate_name(out_name or default_name(input_path))
     music_wav = Path(project_dir) / "data" / "raw" / "music" / f"{name}.wav"
     import_audio(input_path, music_wav)
     res = run_pipeline(music_wav, fps, ir_path, config_dir, project_dir)
     assert res.name == name
-    return res
+    return PreparedTrack(music=music_wav, **vars(res))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -103,12 +123,12 @@ def main(argv: list[str] | None = None) -> int:
 
     seconds = res.n_samples / ac.FS
     print(f"[tf24-prepare-track] {args.input} -> {res.name} ({seconds:.3f} s, {res.n_frames} frames @ {args.fps}fps)")
-    print(f"  stereo : {res.wav_stereo}")
-    print(f"  24ch   : {res.wav_24ch}")
-    print(f"  CSV    : {res.csv}")
+    print(f"  dry source : {res.music}")
+    print(f"  CSV        : {res.csv}")
+    print(f"  convolved  : {res.wav_stereo} (hall reverb, for checking) / {res.wav_24ch}")
     print("TouchDesigner (/project1/tf24):")
-    print(f"  Audiofile = {td_relative(res.wav_stereo, args.project_dir)}")
-    print(f"  Csvfile   = {td_relative(res.csv, args.project_dir)}")
+    print(f"  Audiofile = {td_relative(res.music, args.project_dir)}   (dry source -> speakers)")
+    print(f"  Csvfile   = {td_relative(res.csv, args.project_dir)}   (convolved -> particles)")
     return 0
 
 

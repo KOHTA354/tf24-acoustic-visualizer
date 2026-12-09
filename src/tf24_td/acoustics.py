@@ -45,7 +45,7 @@ def n_frames_for_length(n_samples: int, hop_length: int) -> int:
 # ---------------------------------------------------------------------------
 
 
-def _to_48k(x: np.ndarray, fs: int) -> np.ndarray:
+def to_48k(x: np.ndarray, fs: int) -> np.ndarray:
     if fs == FS:
         return x
     g = gcd(FS, fs)
@@ -56,7 +56,7 @@ def load_music(path: Path) -> np.ndarray:
     """楽曲 WAV を mono float64 / 48kHz で読み込む（異なる fs はリサンプル）."""
     x, fs = sf.read(str(path), dtype="float64", always_2d=True)
     mono = x.mean(axis=1)
-    return _to_48k(mono, fs)
+    return to_48k(mono, fs)
 
 
 def load_ir(path: Path) -> np.ndarray:
@@ -64,7 +64,7 @@ def load_ir(path: Path) -> np.ndarray:
     ir, fs = sf.read(str(path), dtype="float64", always_2d=True)
     if ir.shape[1] != N_CHANNELS:
         raise ValueError(f"IR must have {N_CHANNELS} channels, got {ir.shape[1]}")
-    ir = _to_48k(ir, fs)
+    ir = to_48k(ir, fs)
     return ir - ir.mean(axis=0, keepdims=True)
 
 

@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 import soundfile as sf
 
-from tf24_td.prepare_track import default_name, main, td_relative, validate_name
+from tf24_td.prepare_track import default_name, import_audio, main, td_relative, validate_name
 from tf24_td.visual_features import csv_columns
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,7 +55,8 @@ def test_prepare_track_outputs_td_pair(tmp_path, capsys, ext, fmt):
     csv = tmp_path / "output" / "td_timeline" / "clip_td_60fps.csv"
     for p in (music, stereo, csv):
         assert p.is_file(), p
-    assert sf.info(str(music)).samplerate == 48000 and sf.info(str(music)).channels == 1
+    src_info = sf.info(str(music))
+    assert src_info.samplerate == 48000 and src_info.channels == 2  # dry source, played as is in TD
     info = sf.info(str(stereo))
     assert info.samplerate == 48000 and info.channels == 2
 
@@ -64,8 +65,37 @@ def test_prepare_track_outputs_td_pair(tmp_path, capsys, ext, fmt):
     assert len(df) == int(np.ceil(info.frames / 800))  # audio length <-> frame count
 
     out = capsys.readouterr().out
-    assert "Audiofile = ../data/processed/clip_stereo.wav" in out
-    assert "Csvfile   = ../output/td_timeline/clip_td_60fps.csv" in out
+    assert "Audiofile = ../data/raw/music/clip.wav" in out  # dry source -> speakers
+    assert "Csvfile   = ../output/td_timeline/clip_td_60fps.csv" in out  # convolved -> particles
+    # the CSV is computed from the convolved signal: dry source + IR tail
+    assert len(df) > np.ceil(src_info.frames / 800)
+
+
+def test_import_audio_keeps_stereo_and_upmixes_mono(tmp_path):
+    t = np.arange(4410) / 44100
+    left, right = np.sin(2 * np.pi * 440 * t), 0.25 * np.sin(2 * np.pi * 660 * t)
+    st = tmp_path / "st.wav"
+    sf.write(str(st), 0.5 * np.stack([left, right], axis=1), 44100)
+    import_audio(st, tmp_path / "out_st.wav")
+    y, fs = sf.read(str(tmp_path / "out_st.wav"))
+    assert fs == 48000 and y.shape[1] == 2
+    assert np.abs(y[:, 0]).max() == pytest.approx(0.5, abs=0.02)  # L / R kept apart, not mixed
+    assert np.abs(y[:, 1]).max() == pytest.approx(0.125, abs=0.02)
+
+    mono = tmp_path / "mono.wav"
+    sf.write(str(mono), 0.5 * left, 44100)
+    import_audio(mono, tmp_path / "out_mono.wav")
+    y, _ = sf.read(str(tmp_path / "out_mono.wav"))
+    assert y.shape[1] == 2 and np.allclose(y[:, 0], y[:, 1])  # both speakers
+
+
+def test_import_audio_leaves_existing_stereo_source_untouched(tmp_path):
+    src = tmp_path / "data" / "raw" / "music" / "song.wav"
+    src.parent.mkdir(parents=True)
+    sf.write(str(src), np.zeros((441, 2)) + 0.1, 44100, subtype="PCM_16")
+    before = src.read_bytes()
+    import_audio(src, src)
+    assert src.read_bytes() == before
 
 
 def test_prepare_track_reports_missing_input(tmp_path, capsys):

@@ -5,8 +5,8 @@ TF24 パイプラインの出力を、**黒背景・白い微細粒子・建築�
 
 | 入力ファイル | 仕様 |
 |---|---|
-| `data/processed/<name>_stereo.wav` | 48 kHz / 2ch（test_track: 14.613 s） |
-| `output/td_timeline/<name>_td_60fps.csv` | 60 fps / 1行=1フレーム / 26列（test_track: 877 行） |
+| `data/raw/music/<name>.wav` | 畳み込み前の原音（スピーカーで鳴らす）。test_track: 44.1 kHz / 2ch / 11.613 s |
+| `output/td_timeline/<name>_td_60fps.csv` | 畳み込み後の音から算出（粒子を動かす）。60 fps / 1行=1フレーム / 26列（test_track: 877 行 = 14.617 s） |
 
 > **注意**: パラメータは **ラベル名** で示す。内部名・表示名はビルドで異なることがあるので、
 > 見つからない場合はパラメータにマウスを乗せて確認すること。GLSL は TouchDesigner 2023 以降（Vulkan / GLSL 4.60）を想定。
@@ -51,22 +51,28 @@ uv run tf24-prepare-track ~/Music/new_track.mp3 --out-name new_track
 
 | 項目 | 内容 |
 |---|---|
-| 入力 | WAV / MP3 / FLAC / AIFF / OGG。ステレオはモノラルに、48 kHz 以外は 48 kHz に変換する |
+| 入力 | WAV / MP3 / FLAC / AIFF / OGG。48 kHz 以外は 48 kHz に変換する（ステレオはそのまま、モノラルは両チャンネルに複製） |
 | `--out-name` | 出力名 `<name>`（英数字・`_`・`-`。省略時は入力ファイル名から作る） |
-| 取り込んだ原音 | `data/raw/music/<name>.wav`（mono / 48 kHz） |
-| **`Audiofile` に指定** | `data/processed/<name>_stereo.wav`（畳み込み済み・確認用ステレオ。CSV と同じ長さ） |
-| **`Csvfile` に指定** | `output/td_timeline/<name>_td_60fps.csv` |
-| 検証用 | `data/processed/<name>_24ch.wav` |
+| **`Audiofile` に指定** | `data/raw/music/<name>.wav`（**畳み込み前の原音**。残響なしのクリアな音をスピーカーで鳴らす） |
+| **`Csvfile` に指定** | `output/td_timeline/<name>_td_60fps.csv`（**畳み込み後**の音から算出。粒子を動かす） |
+| 確認用 | `data/processed/<name>_stereo.wav`（ホール残響入りのステレオ）、`data/processed/<name>_24ch.wav` |
+
+CSV の解析は常にモノラル化した原音に TF24 の IR を畳み込んで行う（原音のステレオ情報は CSV に影響しない）。
+`data/raw/music/<name>.wav` に置いた原音をそのまま入力にした場合、ステレオならファイルを書き換えない
+（44.1 kHz などのまま再生する。Audio File In CHOP がリサンプルする）。
 
 実行後に、TouchDesigner へ入れる相対パスが表示される。
 
 ```
 TouchDesigner (/project1/tf24):
-  Audiofile = ../data/processed/new_track_stereo.wav
-  Csvfile   = ../output/td_timeline/new_track_td_60fps.csv
+  Audiofile = ../data/raw/music/new_track.wav   (dry source -> speakers)
+  Csvfile   = ../output/td_timeline/new_track_td_60fps.csv   (convolved -> particles)
 ```
 
-> 畳み込み後の音声は「原曲＋IR の長さ」になる（残響の尾が付く）。CSV の行数はこの長さに合わせて作られる。
+> CSV は畳み込み後の長さ（原音＋IR 3 秒）で作られるため、タイムラインは原音より約 3 秒長い。
+> 原音が終わった後の約 3 秒は無音のまま、粒子だけがホールの残響に合わせて減衰していく。
+> TF24 の IR は直接音が約 20 ms（1.2 フレーム）遅れて届くため、粒子の反応は原音より約 1 フレーム遅れる。
+> 気になる場合は `Avoffset` を `1` にする（CSV を 1 フレーム先読みする）。
 > 輪郭がはっきり見えるのは、アタックが明確で 1k / 2k / 4k 帯域にエネルギーがある音源（打楽器、ピアノ、ギターのカッティングなど）。
 > 低音だけのパッドや持続音は、方向も `emission` も変化が小さくなる。
 
@@ -74,15 +80,16 @@ TouchDesigner (/project1/tf24):
 
 | パラメータ | 型 | 内容 |
 |---|---|---|
-| `Audiofile` | File | 同期用音声（`<name>_stereo.wav`）。`audio_in`（Audio File In CHOP）が参照する |
-| `Csvfile` | File | タイムライン CSV（`<name>_td_60fps.csv`）。`csv_table` が参照する |
-| `Avoffset` | Int | 音ズレ補正（フレーム） |
+| `Audiofile` | File | スピーカーで鳴らす音（既定は原音 `data/raw/music/<name>.wav`）。`audio_in`（Audio File In CHOP）が参照する |
+| `Csvfile` | File | 粒子を動かすタイムライン CSV（畳み込み後の音から算出した `<name>_td_60fps.csv`）。`csv_table` が参照する |
+| `Avoffset` | Int | 音ズレ補正（フレーム。正の値で粒子が早く反応する） |
 | `Applytimeline` | Pulse | タイムライン範囲を CSV に合わせ直す（同じファイルを再生成したあとなど） |
 
 - 右端のフォルダアイコンからファイルを選ぶと、`track_parexec` が **CSV を読み直し、タイムラインの終了フレーム（`end` / `rangeend`）を
   新しい CSV の行数に合わせる**。再生位置が新しい終了フレームより後ろなら 1 フレーム目に戻す。
-- **`Audiofile` だけ選べば足りる**: `data/processed/<name>_stereo.wav` を選ぶと、同じ `<name>` の
+- **`Audiofile` だけ選べば足りる**: `data/raw/music/<name>.wav` を選ぶと、同じ `<name>` の
   `output/td_timeline/<name>_td_60fps.csv` があれば `Csvfile` も自動で切り替わる。
+  ホールの響きを聴き比べたいときは `data/processed/<name>_stereo.wav`（残響入り）を選んでもよい（同じ CSV に切り替わる）。
   対応する CSV がない場合や別の組み合わせにしたい場合は、`Csvfile` を手で指定する。
 - CSV が見つからない・空のときは Textport に `[tf24] CSV not found or empty` と出る（タイムラインは 1 フレームになる）。
 - 既定値は `test_track` のペア（`.toe` が `td/` 以外にある場合は絶対パス）。Run Script で作り直すと既定値に戻るので、
@@ -279,7 +286,7 @@ XYZ 型は内部名が `Srcx`, `Srcy`, `Srcz` のように展開される。
 | 対象 | 設定 |
 |---|---|
 | タイムライン | FPS `60` / Start `1` / End = CSV 行数（test_track: `877`。`Csvfile` を変えると自動更新）/ **Real Time On** |
-| Audio File In CHOP | File = `parent().par.Audiofile`（既定 `../data/processed/test_track_stereo.wav`）、Play Mode = **Locked to Timeline** |
+| Audio File In CHOP | File = `parent().par.Audiofile`（既定は原音 `../data/raw/music/test_track.wav`）、Play Mode = **Locked to Timeline** |
 | Table DAT | File = `parent().par.Csvfile`（既定 `../output/td_timeline/test_track_td_60fps.csv`） |
 | DAT to CHOP | Output = **Channel per Column** / First Row is = **Names** / First Column is = **Values** |
 | Constant CHOP `frame_index` | `index` = `me.time.frame - 1 + parent().par.Avoffset` |

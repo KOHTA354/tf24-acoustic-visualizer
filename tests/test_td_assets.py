@@ -107,9 +107,9 @@ def test_root_track_parameters_match_prepare_track_outputs(tmp_path):
     assert {"Avoffset", "Applytimeline"} <= set(pars)
     # defaults = exactly what `tf24-prepare-track --out-name <DEFAULT_TRACK>` prints for TouchDesigner
     name = BN.DEFAULT_TRACK
-    stereo = tmp_path / "data" / "processed" / f"{name}_stereo.wav"
-    csv = tmp_path / "output" / "td_timeline" / f"{name}_td_{BN.FPS}fps.csv"
-    assert pars["Audiofile"][4] == td_relative(stereo, tmp_path)
+    dry = tmp_path / "data" / "raw" / "music" / f"{name}.wav"  # speakers play the dry source
+    csv = tmp_path / "output" / "td_timeline" / f"{name}_td_{BN.FPS}fps.csv"  # particles: convolved
+    assert pars["Audiofile"][4] == td_relative(dry, tmp_path)
     assert pars["Csvfile"][4] == td_relative(csv, tmp_path)
 
 
@@ -138,12 +138,15 @@ def test_paired_csv_finds_matching_timeline(tmp_path):
     csv.parent.mkdir(parents=True)
     csv.write_text("frame\n0\n")
     # relative (as stored by the builder) stays relative; absolute (file dialog) stays absolute
-    assert ts.paired_csv("../data/processed/song_stereo.wav", str(td_dir)) == "../output/td_timeline/song_td_60fps.csv"
-    absolute = (tmp_path / "data" / "processed" / "song_stereo.wav").as_posix()
+    rel_csv = "../output/td_timeline/song_td_60fps.csv"
+    assert ts.paired_csv("../data/raw/music/song.wav", str(td_dir)) == rel_csv  # dry source (default)
+    assert ts.paired_csv("../data/processed/song_stereo.wav", str(td_dir)) == rel_csv  # convolved
+    absolute = (tmp_path / "data" / "raw" / "music" / "song.wav").as_posix()
     assert ts.paired_csv(absolute, str(td_dir)) == csv.as_posix()
     # no CSV yet / not a pipeline output -> leave Csvfile alone
     assert ts.paired_csv("../data/processed/other_stereo.wav", str(td_dir)) is None
     assert ts.paired_csv("../data/processed/song.wav", str(td_dir)) is None
+    assert ts.paired_csv("../data/raw/song.wav", str(td_dir)) is None
     assert ts.paired_csv("/music/song_stereo.wav", str(td_dir)) is None
 
 

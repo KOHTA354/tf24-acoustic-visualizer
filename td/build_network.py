@@ -40,8 +40,12 @@ SIM_RESOLUTION = (512, 256)  # 131,072 particles
 
 
 def track_files(name, prefix=".."):
-    """(audio, csv) written by `uv run tf24-prepare-track` / `tf24-td`, as seen from <repo>/td/*.toe."""
-    return (f"{prefix}/data/processed/{name}_stereo.wav", f"{prefix}/output/td_timeline/{name}_td_{FPS}fps.csv")
+    """(audio, csv) for TouchDesigner, as seen from <repo>/td/*.toe.
+
+    audio = the dry source (data/raw/music/<name>.wav) for the speakers; csv = the TF24 timeline computed from the
+    source convolved with the hall IR (drives the particles). Both written by `uv run tf24-prepare-track`.
+    """
+    return (f"{prefix}/data/raw/music/{name}.wav", f"{prefix}/output/td_timeline/{name}_td_{FPS}fps.csv")
 
 
 SCRIPT_FILES = {
@@ -139,8 +143,8 @@ CAMERA_PRESETS = {
 #          preset = cam (scene Camera menu: overview / section / plan)
 # Track: Audiofile / Csvfile (file dialogs) switch the sound + CSV pair; the timeline end follows the CSV.
 ROOT_PARS = [
-    ("Track", "file", "Audiofile", "Audio File (<name>_stereo.wav)", track_files(DEFAULT_TRACK)[0]),
-    ("Track", "file", "Csvfile", "CSV File (<name>_td_60fps.csv)", track_files(DEFAULT_TRACK)[1]),
+    ("Track", "file", "Audiofile", "Audio File (dry: data/raw/music/<name>.wav)", track_files(DEFAULT_TRACK)[0]),
+    ("Track", "file", "Csvfile", "CSV File (convolved: <name>_td_60fps.csv)", track_files(DEFAULT_TRACK)[1]),
     ("Track", "int", "Avoffset", "A/V Offset (frames)", 0),
     ("Track", "pulse", "Applytimeline", "Apply Timeline", None),
     ("Camera", "menu", "Cammode", "Camera Mode", ("orbit", "manual", "preset")),
