@@ -3,7 +3,8 @@
 # Loaded by a Text DAT with File = scripts/markers_sop.py and Sync to File = On.
 # The same callbacks drive several Script SOPs; the SOP name selects what is drawn (minimal, hairline):
 #   "paths"   -> direct path (Src -> Mic) and floor reflection path (Src -> Q -> Mic)
-#   "src"     -> a tiny point marker (3-axis cross) at the source
+#   "src"     -> the source: tiny cross + a thin horizontal ring + a smaller ring facing the TF24 (radiation
+#                direction); it pulses with the dry audio / attack through its lines MAT alpha (Sourceglow)
 #   "tf24"    -> a tiny point marker at the TF24 (its brightness flashes on the direct-sound arrival: lines MAT)
 #   "reticle" -> a hairline from the TF24 toward the strongest measured intensity direction, with a small tick
 # Values come from the `scene` Base COMP and the `CTRL` CHOP (TD coordinates).
@@ -79,6 +80,37 @@ def _cross(scriptOp, c, h=MARK):
     _polyline(scriptOp, [(x, y, z - h), (x, y, z + h)])
 
 
+SRC_RING = 0.22  # horizontal ring around the source [m]
+SRC_FACE = 0.13  # ring facing the TF24 [m]
+SRC_FACE_OFFSET = 0.10  # how far that ring sits in front of the source, toward the TF24 [m]
+
+
+def _unit(v, fallback=(0.0, 0.0, -1.0)):
+    n = math.sqrt(sum(c * c for c in v))
+    return tuple(c / n for c in v) if n > 1e-9 else fallback
+
+
+def facing_ring(center, normal, radius, segments=40):
+    """Closed circle (as a point list) of `radius` around `center`, in the plane perpendicular to `normal`."""
+    n = _unit(normal)
+    up = (0.0, 1.0, 0.0) if abs(n[1]) < 0.95 else (1.0, 0.0, 0.0)
+    a = _unit((up[1] * n[2] - up[2] * n[1], up[2] * n[0] - up[0] * n[2], up[0] * n[1] - up[1] * n[0]))
+    b = (n[1] * a[2] - n[2] * a[1], n[2] * a[0] - n[0] * a[2], n[0] * a[1] - n[1] * a[0])
+    pts = []
+    for k in range(segments + 1):
+        t = 2.0 * math.pi * k / segments
+        c, si = math.cos(t), math.sin(t)
+        pts.append(tuple(center[i] + radius * (c * a[i] + si * b[i]) for i in range(3)))
+    return pts
+
+
+def source_marker(src, mic):
+    """Polylines of the source marker: horizontal ring + a smaller ring facing the TF24 (radiation direction)."""
+    toward = _unit(tuple(m - s for m, s in zip(mic, src, strict=True)))
+    face_c = tuple(s + SRC_FACE_OFFSET * d for s, d in zip(src, toward, strict=True))
+    return [facing_ring(src, (0.0, 1.0, 0.0), SRC_RING, 48), facing_ring(face_c, toward, SRC_FACE, 32)]
+
+
 def strongest_band(mags):
     """Band with the largest magnitude_visual (ties -> the lead band 2k)."""
     best = max(mags.values())
@@ -118,6 +150,8 @@ def onCook(scriptOp):
         _polyline(scriptOp, [src, floor_reflection_point(src, mic), mic])
     elif "src" in name:
         _cross(scriptOp, src)
+        for ring in source_marker(src, mic):
+            _polyline(scriptOp, ring)
     elif "tf24" in name:
         _cross(scriptOp, mic)
         _ring(scriptOp, mic, MARK * 1.6, "xz", segments=24)

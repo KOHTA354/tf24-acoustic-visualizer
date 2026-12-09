@@ -1,6 +1,7 @@
 """Static checks for the TouchDesigner assets in td/ (no TouchDesigner needed)."""
 
 import importlib.util
+import math
 import py_compile
 import re
 from pathlib import Path
@@ -80,6 +81,9 @@ def test_minimal_look_parameters():
     alphas = {g: a for g, _, a, _ in BN.LINE_GEOS}
     assert alphas["geo_room"] == "parent().par.Hallbase"
     assert "KICK" in alphas["geo_tf24"] and "** 2" in alphas["geo_tf24"]  # sharp flash on the direct sound
+    assert 0.5 <= rp["Sourceglow"][4] <= 1.5 and rp["Sourceglow"][0] == "Look"
+    src = alphas["geo_src"]  # source pulses with the dry audio (LOUD) and attacks (KICK), scaled by Sourceglow
+    assert "par.Sourceglow" in src and "op('LOUD')['loud']" in src and "KICK" in src and "par.Markers" in src
     assert set(BN.HUD_CORNERS) == {"hud_tl", "hud_tr", "hud_bl", "hud_br"}
     assert set(BN.HUD_CORNERS) == set(_load_script("hud").CORNERS)
 
@@ -96,6 +100,18 @@ def test_hud_azimuth_elevation_follow_tf24_convention():
     text = hud.lines("forever_test", 1234.5, 75, 2037, "2k", 123.45, -12.3, 0.5, 12345)
     assert text["hud_tr"].startswith("T 0001234.5 MS") and "AZ 123.5" in text["hud_bl"] and "EL -12.3" in text["hud_bl"]
     assert text["hud_br"].endswith("0012345") and "FOREVER_TEST" in text["hud_tl"]
+
+
+def test_source_marker_rings_face_the_tf24():
+    mk = _load_script("markers_sop")
+    src, mic = (0.0, 1.2, -8.0), (0.0, 1.2, 0.0)
+    flat, face = mk.source_marker(src, mic)
+    assert all(abs(p[1] - 1.2) < 1e-9 for p in flat)  # horizontal ring around the source
+    assert all(abs(math.dist(p, src) - mk.SRC_RING) < 1e-9 for p in flat)
+    centre = (0.0, 1.2, -8.0 + mk.SRC_FACE_OFFSET)  # in front of the source, toward the TF24
+    assert all(abs(math.dist(p, centre) - mk.SRC_FACE) < 1e-9 for p in face)
+    assert all(abs(p[2] - centre[2]) < 1e-9 for p in face)  # plane perpendicular to src -> mic
+    assert flat[0] == pytest.approx(flat[-1]) and face[0] == pytest.approx(face[-1])  # closed
 
 
 def test_reticle_points_along_strongest_direction():

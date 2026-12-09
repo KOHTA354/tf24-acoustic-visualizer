@@ -191,6 +191,7 @@ ROOT_PARS = [
     ("Look", "float", "Wallglow", "Wall Reflection Glow (0-1)", 0.35),
     ("Look", "float", "Wallhold", "Wall Glow Hold (s)", 0.9),
     ("Look", "float", "Markers", "Markers / Reticle Brightness (0-1)", 0.6),
+    ("Look", "float", "Sourceglow", "Source Marker Glow", 1.0),
     ("HUD", "toggle", "Hud", "Show Data HUD", True),
     ("HUD", "float", "Hudbright", "HUD Brightness (0-1)", 0.42),
     ("HUD", "float", "Hudsize", "HUD Font Size (px)", 11.0),
@@ -202,13 +203,16 @@ FOG_UNIFORMS = [
     ("uFogR", [S + "Hallr"]),
 ]
 KICK_MAX = "max(" + ", ".join(f"float(op('KICK')['kick{_b}'])" for _b in ("1k", "2k", "4k")) + ")"
+# 0.2 at silence -> 1.0 at full loudness or on a strong attack (squared: stays dark until the music is clearly on)
+SRC_PULSE = f"(0.2 + 0.8 * max(float(op('LOUD')['loud']) ** 2, {KICK_MAX} ** 2))"
 MAG_MAX = "max(" + ", ".join(f"float(op('CTRL')['mag{_b}'])" for _b in ("1k", "2k", "4k")) + ")"
 # line geometry: (geo, Script SOP callbacks, alpha expression, fog amount)
 LINE_GEOS = [
     ("geo_room", "hall_sop_py", "parent().par.Hallbase", 1.0),
     ("geo_floor", "floor_grid_sop_py", "parent().par.Hallbase * 0.5", 1.0),
     ("geo_paths", "markers_sop_py", "parent().par.Hallbase * 0.6", 1.0),
-    ("geo_src", "markers_sop_py", "parent().par.Markers * 0.6", 0.3),
+    # the source breathes with the dry audio being played and flashes on attacks ("sound radiates from here")
+    ("geo_src", "markers_sop_py", f"parent().par.Markers * parent().par.Sourceglow * {SRC_PULSE}", 0.3),
     # the TF24 marker flashes sharply when the direct sound arrives (attack kick, squared = short and sharp)
     ("geo_tf24", "markers_sop_py", f"parent().par.Markers * (0.3 + 0.7 * {KICK_MAX} ** 2)", 0.0),
     ("geo_reticle", "markers_sop_py", f"parent().par.Markers * (0.2 + 0.5 * {MAG_MAX})", 0.3),

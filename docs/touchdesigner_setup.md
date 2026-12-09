@@ -136,7 +136,7 @@ CSV を読む `csv_table` も Sync to File が On なので、パイプライン
 
 ### 見た目・HUD（`/project1/tf24` の Look / HUD ページ）
 
-`Fog`（距離フォグ）、`Hallbase`（ホールの線の基本の明るさ）、`Wallglow` / `Wallhold`（壁反射の浮かび上がり）、`Markers`（音源・TF24・照準ライン）、`Hud` / `Hudbright` / `Hudsize`（四隅のデータ表示）。詳細は §5-3b。
+`Fog`（距離フォグ）、`Hallbase`（ホールの線の基本の明るさ）、`Wallglow` / `Wallhold`（壁反射の浮かび上がり）、`Markers`（音源・TF24・照準ライン）、`Sourceglow`（音源マーカーだけの強調）、`Hud` / `Hudbright` / `Hudsize`（四隅のデータ表示）。詳細は §5-3b。
 
 ### `scene` コンポーネントで操作するもの
 
@@ -410,7 +410,7 @@ GPU が厳しい場合は解像度を **512 × 128**（65,536 粒子）に下げ
 [Geometry COMP: geo_room]     Script SOP（hall_sop.py: 八角柱の稜線）          + GLSL MAT lines（α = Hallbase 0.07）
 [Geometry COMP: geo_floor]    Script SOP（floor_grid_sop.py: 1 m グリッド）     + GLSL MAT lines（α = Hallbase × 0.5）
 [Geometry COMP: geo_paths]    Script SOP（markers_sop.py: 直接音・床反射経路）  + GLSL MAT lines（α = Hallbase × 0.6）
-[Geometry COMP: geo_src]      Script SOP（markers_sop.py: 音源の極小十字）      + GLSL MAT lines（α = Markers × 0.6）
+[Geometry COMP: geo_src]      Script SOP（markers_sop.py: 音源の十字＋2 リング） + GLSL MAT lines（α = Markers × Sourceglow × 脈動）
 [Geometry COMP: geo_tf24]     Script SOP（markers_sop.py: TF24 の極小十字＋輪） + GLSL MAT lines（直接音の到達で鋭く光る）
 [Geometry COMP: geo_reticle]  Script SOP（markers_sop.py: 照準ライン）          + GLSL MAT lines（α = Markers × (0.2 + 0.5 × 最大レベル)）
 [Geometry COMP: geo_points]   Sphere SOP（半径 0.008）を sel_pos でインスタンス + GLSL MAT（points_vertex / particle_pixel）
@@ -435,7 +435,7 @@ GPU が厳しい場合は解像度を **512 × 128**（65,536 粒子）に下げ
 
 | 要素 | 描き方 |
 |---|---|
-| 音源（geo_src） | 3 軸の極小十字（±6 cm）。明るさ一定（`Markers × 0.6`） |
+| 音源（geo_src） | 3 軸の極小十字（±6 cm）＋水平の極細リング（半径 0.22 m）＋ TF24 の方を向いた小リング（半径 0.13 m、音源から 0.10 m 前。放射の向きを示す）。**原音が鳴っている間・アタックの瞬間にほのかに脈動**: `Markers × Sourceglow × (0.2 + 0.8 × max(loud², max(kick)²))`。無音では 0.2 倍まで沈み、暗闇に馴染む |
 | TF24（geo_tf24） | 極小十字＋水平の小さな輪。**直接音が届いた瞬間（アタックの kick）に鋭く光る**: `Markers × (0.3 + 0.7 × max(kick)²)`（2 乗で短く鋭い光り方） |
 | 照準ライン（geo_reticle） | TF24 から、今いちばん強い帯域（`magnitude_visual` 最大）の伝搬方向へ伸びる極細線。長さ `0.8 + 2.4 × レベル` m、先端に小さな直交ティック |
 | 直接音の経路（geo_paths） | `Src` → `Mic`（`Hallbase × 0.6`、ほぼ見えない） |
@@ -477,6 +477,7 @@ Q = (Sx + (Mx − Sx)·t, 0, Sz + (Mz − Sz)·t)
 | `Wallglow` | `0.35` | 反射点の明るさ |
 | `Wallhold` | `0.9` | 反射点が消えるまでの時間 [s] |
 | `Markers` | `0.6` | 音源・TF24 マーカーと照準ラインの明るさ |
+| `Sourceglow` | `1.0` | 音源マーカーだけの明るさ・強調度（TF24・ホールのバランスは変えない）。初見の鑑賞者向けに強めるなら 1.5、目立たせたくなければ 0.5 |
 | `Hud` / `Hudbright` / `Hudsize` | On / `0.42` / `11` | HUD の表示・明るさ・文字サイズ（px）。フォントは Menlo（等幅） |
 
 ### 5-4. 粒子（点）— GLSL MAT
@@ -658,6 +659,11 @@ uv run tf24-av-check td/movieout.1.mov --json output/reports/av_check.json
 | 白飛び（p95） | 0.53 % | 0.01 % |
 
 距離フォグ・壁反射・HUD を加えた後（§5-3b）: 発光率 1.5 %（小音量 1.3 % / 大音量 6.4 %）、明暗比 3.14×、音量追従 0.51、アタック追従 0.64（遅延 0 ms）、白飛び 0 %。すべて合格。
+
+音源マーカー（リング＋脈動）を加えた後: 発光率 1.8〜2.5 %、明暗比 3.1〜3.2×、アタック追従 0.56〜0.59、白飛び 0 % で合格。
+音量追従は 0.40〜0.43 で目標 0.5 を下回る。カメラの周回角を固定して音源マーカーの有無を比べると 0.40（あり）/ 0.42（なし）で、
+差の大部分は **Orbit カメラの周回角**（`absTime` に連動し、録画ごとに画角が変わる）によるもの（前回の 0.51 も同じ設定のまま画角違い）。
+音量追従を比べるときは、`orbit_pivot` の Rotate Y を一時的に `me.time.seconds * parent().par.Orbitspeed` にして同じ画角で録画する。
 
 録画のコツ: Movie File Out TOP の Audio CHOP に `audio_in` を指定し、Audio Codec は **ALAC / PCM**（既定の MP3 は 44.1 kHz 以外を受け付けない）。
 `project.realTime = False` にして再生すると、処理が重くてもフレームを落とさず 60 fps で書き出せる。
