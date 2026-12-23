@@ -57,6 +57,7 @@ SCRIPT_FILES = {
     "track_parexec": "scripts/track_parexec.py",
     "cook_driver": "scripts/cook_driver.py",
     "manual_nav": "scripts/manual_nav.py",
+    "view_cam": "scripts/view_cam.py",
     "hud": "scripts/hud.py",
 }
 # DAT type per script (default: Text DAT)
@@ -123,6 +124,14 @@ SCENE_PARS = [
     ("Dynamics", "float", "Wallfloor", "Wall Hit Energy at Silence (0-1)", 0.1),
 ]
 
+VIEW = "float(op('VIEW')['inside'])"  # 0 exterior .. 1 interior (view_cam.py)
+
+
+def by_view(outside, inside):
+    """Expression that is exactly `outside` for the exterior view and `inside` for the interior view."""
+    return f"({outside}) + {VIEW} * (({inside}) - ({outside}))"
+
+
 S = "op('scene').par."
 WARM_EMIT = (
     "(sum(op('csv_chop')['emission_{b}'].vals) / max(1, op('csv_chop').numSamples)"
@@ -153,8 +162,8 @@ SIM_UNIFORMS += [
     ("uSpawn", [S + "Spawnrate", S + "Cone", S + "Srcradius", S + "Streak"]),
     ("uDyn", [S + "Lifescale", S + "Levelfloor", S + "Levelgamma", S + "Flashgain"]),
     ("uKick", [f"float(op('KICK')['kick{_b}'])" for _b in ("1k", "2k", "4k")] + [S + "Kickspeed"]),
-    ("uLoud", ["float(op('LOUD')['loud'])", S + "Loudweight"]),
-    ("uWall", ["parent().par.Wallhold", "0"]),
+    ("uLoud", ["float(op('LOUD')['loud'])", by_view(S + "Loudweight", "parent().par.Interiorweight")]),
+    ("uWall", [by_view("parent().par.Wallhold", "parent().par.Interiorhold"), "0"]),
     # x: Prewarm on the first timeline frame only (start of playback and every loop); yzw: the track's mean
     # emission per band (evaluated on that frame only). See the warm start in sim_pixel.glsl.
     (
@@ -244,6 +253,28 @@ ROOT_PARS = [
     # absolute: keeps turning while the timeline is paused
     ("Camera", "menu", "Orbitclock", "Orbit Clock", ("timeline", "absolute")),
     ("Camera", "float", "Camfov", "Orbit / Manual FOV (deg, horizontal)", 60.0),
+    # exterior: the Cammode cameras above, unchanged; interior: cam_interior inside the hall (scripts/view_cam.py);
+    # auto: exterior at both ends of the track, flying into the hall for the middle part
+    ("Camera", "menu", "Viewmode", "View Mode", ("exterior", "interior", "auto")),
+    # tf24: behind the TF24 toward the source; corner: low by a wall, source and TF24 obliquely; drift: floating pan
+    ("Camera", "menu", "Interiorpose", "Interior Pose", ("tf24", "corner", "drift")),
+    ("Camera", "float", "Interiorfov", "Interior FOV (deg, horizontal)", 85.0),
+    ("Camera", "float", "Interiordrift", "Interior Drift Amount (x)", 1.0),
+    # everything below is weighted by VIEW (0 outside), so the exterior picture does not depend on it
+    ("Interior", "float", "Nearfade", "Interior Near Fade (m, dark below 1/3 of it)", 1.5),
+    ("Interior", "float", "Interiorfog", "Interior Distance Fog (0-1)", 0.4),
+    ("Interior", "float", "Interiorgain", "Interior Flow Brightness (x Flowgain)", 0.9),
+    # wall strokes, hall outline and floor grid: the octagon has to read through the flow that surrounds the camera
+    ("Interior", "float", "Interiorwalls", "Interior Wall / Line Brightness (x)", 2.0),
+    # the flow fills the whole frame inside, so a kick lifts the whole picture: ease the exposure in a bit slower
+    ("Interior", "float", "Interiorrise", "Interior Exposure Rise (s)", 0.34),
+    # and let the gaps between the beats get dark again (faster fall, lower floor, shorter wall afterglow)
+    ("Interior", "float", "Interiorfall", "Interior Exposure Fall (s)", 0.25),
+    ("Interior", "float", "Interiorweight", "Interior Exposure from Audio (0-1)", 0.965),
+    ("Interior", "float", "Interiorhold", "Interior Wall Glow Hold (s)", 0.7),
+    ("Camera", "float", "Autoin", "Auto: Fly In At (fraction of the track)", 0.4),
+    ("Camera", "float", "Autoout", "Auto: Back Outside At (fraction)", 0.9),
+    ("Camera", "float", "Autofade", "Auto: Flight Time (s)", 6.0),
     # minimal look: depth fog, a near-invisible hall that only appears where sound reflects, point markers
     ("Look", "float", "Fog", "Distance Fog (0-1)", 0.85),
     # thin spatial references: the octagon outline and the 1 m floor grid (depth and floor slope at a glance)
@@ -272,12 +303,19 @@ ROOT_PARS = [
 ]
 
 # fog uniforms shared by every GLSL MAT (see fogFactor() in the vertex shaders)
+# inside, the camera stands next to the TF24 and the walls surround it: weaker fog over twice the depth, less height fog
 FOG_UNIFORMS = [
-    ("uFog", [S + "Micx", S + "Micy", S + "Micz", "parent().par.Fog"]),
-    ("uFogR", [S + "Hallr"]),
-    ("uFogH", ["parent().par.Heightfog", "parent().par.Heightfogh"]),
+    ("uFog", [S + "Micx", S + "Micy", S + "Micz", by_view("parent().par.Fog", "parent().par.Interiorfog")]),
+    ("uFogR", [by_view(S + "Hallr", "2 * " + S + "Hallr")]),
+    ("uFogH", [by_view("parent().par.Heightfog", "0.4 * parent().par.Heightfog"), "parent().par.Heightfogh"]),
+    ("uNear", ["parent().par.Nearfade", VIEW]),
 ]
-FLOW_UNIFORM = ("uFlow", ["parent().par.Flowgain"])  # points / streaks materials only
+# points / streaks materials only
+FLOW_UNIFORM = ("uFlow", [by_view("parent().par.Flowgain", "parent().par.Flowgain * parent().par.Interiorgain")])
+INTERIOR_GRAZE = 0.28  # Grazefade inside: the eye is only ~2 m above the floor, which is always seen at a low angle
+WALLS = by_view("1.0", "parent().par.Interiorwalls")
+HUD_BRIGHT = by_view("parent().par.Hudbright", "min(1.0, 1.8 * parent().par.Hudbright)")  # over the bright flow
+GRAZE = by_view("parent().par.Grazefade", f"min({INTERIOR_GRAZE}, parent().par.Grazefade)")
 SIM_HALL = dict(SIM_UNIFORMS)  # uHall / uCeil, shared with the wall-stroke shader
 KICK_MAX = "max(" + ", ".join(f"float(op('KICK')['kick{_b}'])" for _b in ("1k", "2k", "4k")) + ")"
 # 0.2 at silence -> 1.0 at full loudness or on a strong attack (squared: stays dark until the music is clearly on)
@@ -285,8 +323,8 @@ SRC_PULSE = f"(0.2 + 0.8 * max(float(op('LOUD')['loud']) ** 2, {KICK_MAX} ** 2))
 MAG_MAX = "max(" + ", ".join(f"float(op('CTRL')['mag{_b}'])" for _b in ("1k", "2k", "4k")) + ")"
 # line geometry: (geo, Script SOP callbacks, alpha expression, fog amount)
 LINE_GEOS = [
-    ("geo_room", "hall_sop_py", "parent().par.Hallbase", 1.0),
-    ("geo_floor", "floor_grid_sop_py", "parent().par.Gridbase", 1.0),
+    ("geo_room", "hall_sop_py", f"parent().par.Hallbase * ({WALLS})", 1.0),
+    ("geo_floor", "floor_grid_sop_py", f"parent().par.Gridbase * ({WALLS})", 1.0),
     ("geo_paths", "markers_sop_py", "0.042", 1.0),
     # the source breathes with the dry audio being played and flashes on attacks ("sound radiates from here")
     ("geo_src", "markers_sop_py", f"parent().par.Markers * parent().par.Sourceglow * {SRC_PULSE}", 0.3),
@@ -303,6 +341,7 @@ HUD_CORNERS = {  # name: (align x, align y)
     "hud_br": ("right", "bottom"),
 }
 HUD_MARGIN = 22  # px
+INTERIOR_CAM = "cam_interior"
 CAMERA_OPS = {"orbit": "cam_orbit", "manual": "cam_manual", "preset": "cam"}
 MANUAL_CAM_POS = (21.21, 11.0, 21.21)  # on the default orbit circle (r = 30 m, centre height), 45 deg
 ORBIT_TARGET = (0.0, 1.5, -1.6)  # Mic + Orbitlead * (Src - Mic) at Orbitaim (scene defaults)
@@ -644,7 +683,7 @@ def build_text_dats(b, root):
     tp = dats.get("track_parexec")
     if tp is not None:
         b.set(tp, "op", root.path)
-        b.set(tp, "pars", "Audiofile Csvfile Applytimeline")
+        b.set(tp, "pars", "Audiofile Csvfile Applytimeline Viewmode Interiorpose Interiorfov Interiordrift")
         b.set(tp, ("valuechange",), True, required=False)
         b.set(tp, ("onpulse",), True, required=False)
         b.set(tp, ("active",), True, required=False)
@@ -722,8 +761,8 @@ def build_sync(b, root):
     loud_lag = b.create(root, "lagCHOP", "loud_lag", col0 + 3, row0 + 3)
     b.connect(loud, loud_lag)
     # a short rise keeps the exposure from jumping in one frame; a longer fall keeps it from pumping on every beat
-    b.set(loud_lag, ("lag1", "lagup"), expr="op('scene').par.Loudrise")
-    b.set(loud_lag, ("lag2", "lagdown"), expr="op('scene').par.Loudfall")
+    b.set(loud_lag, ("lag1", "lagup"), expr=by_view(S + "Loudrise", "parent().par.Interiorrise"))
+    b.set(loud_lag, ("lag2", "lagdown"), expr=by_view(S + "Loudfall", "parent().par.Interiorfall"))
     loud_null = b.create(root, "nullCHOP", "LOUD", col0 + 4, row0 + 3)
     b.connect(loud_lag, loud_null)
 
@@ -822,6 +861,12 @@ def _flag(sop):
 
 def build_render(b, root, sels):
     col0, row0 = 5, 5
+    # interior weight 0..1, written every frame by scripts/view_cam.py
+    state = b.create(root, "constantCHOP", "view_state", col0 + 6, row0 + 6)
+    b.seq_blocks(state, ("const",), 1)
+    b.set(state, ("const0name", "name0"), "inside")
+    b.set(state, ("const0value", "value0"), 0.0)
+    b.connect(state, b.create(root, "nullCHOP", "VIEW", col0 + 7, row0 + 6))
     # --- hall, floor grid, paths, markers, reticle (Script SOP + shared GLSL MAT lines with fog) ---
     geos = []
     mark_geos = []  # the source marker: its own pass, composited after the bloom with a dark outline
@@ -858,8 +903,8 @@ def build_render(b, root, sels):
                 "sel_hit",
                 (("sHit", "sel_hit"),),
                 [
-                    ("uHitA", ["parent().par.Wallglow"]),
-                    ("uStroke", ["parent().par.Wallstroke", "parent().par.Floorglow", "parent().par.Grazefade"]),
+                    ("uHitA", [f"parent().par.Wallglow * ({WALLS})"]),
+                    ("uStroke", ["parent().par.Wallstroke", f"parent().par.Floorglow / ({WALLS})", GRAZE]),
                     ("uHall", SIM_HALL["uHall"]),
                     ("uCeil", SIM_HALL["uCeil"]),
                 ],
@@ -950,6 +995,11 @@ def build_render(b, root, sels):
     b.set(orb, "lookat", tgt.path if tgt else "")
     _lens(b, orb, ORBIT_FOV)
 
+    # interior: plain constants, written every frame by scripts/view_cam.py while the interior weight is > 0
+    inner = b.create(root, "cameraCOMP", INTERIOR_CAM, col0 + 6, row0 + 7)
+    _lens(b, inner, 85.0)
+    b.set(inner, "near", 0.05, required=False)
+
     render = _render_top(b, root, "render", geos, col0 + 3, row0)
     # wall-hit strokes in their own pass: build_post gives them a longer afterglow than the particle trails
     render_hits = _render_top(b, root, "render_hits", hit_geos, col0 + 3, row0 + 1)
@@ -961,7 +1011,7 @@ def _render_top(b, root, name, geos, col, row):
     render = b.create(root, "renderTOP", name, col, row)
     modes = next(p[4] for p in ROOT_PARS if p[2] == "Cammode")
     names = [CAMERA_OPS[m] for m in modes]
-    b.set(render, "camera", expr=f"{names}[parent().par.Cammode.menuIndex]")
+    b.set(render, "camera", expr=f"'{INTERIOR_CAM}' if {VIEW} > 0 else {names}[parent().par.Cammode.menuIndex]")
     b.set(render, "geometry", " ".join(g.path for g in geos if g is not None))
     b.set(render, "lights", "", required=False)
     b.set(render, "outputresolution", menu=("Custom Resolution", "custom"), required=False)
@@ -1082,7 +1132,7 @@ def build_hud(b, root, src, col, row):
         b.set(t, ("positionx", "posx"), HUD_MARGIN if ax == "left" else -HUD_MARGIN, required=False)
         b.set(t, ("positiony", "posy"), -HUD_MARGIN * 0.8 if ay == "top" else HUD_MARGIN * 0.8, required=False)
         for par in ("fontcolorr", "fontcolorg", "fontcolorb"):
-            b.set(t, par, expr="parent().par.Hudbright", required=False)
+            b.set(t, par, expr=HUD_BRIGHT, required=False)
         b.set(t, ("bgalpha", "bgcolora"), 0.0, required=False)
         b.set(t, ("linespacing",), 4, required=False)
         prev = t

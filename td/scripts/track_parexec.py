@@ -1,10 +1,11 @@
 # Parameter Execute DAT callbacks for the /project1/tf24 Track page
 # (File = scripts/track_parexec.py, Sync to File = On, OPs = /project1/tf24,
-#  Parameters = Audiofile Csvfile Applytimeline).
+#  Parameters = Audiofile Csvfile Applytimeline Viewmode Interiorpose Interiorfov Interiordrift).
 #
 # - Audiofile changed  -> if the matching <name>_td_60fps.csv exists, Csvfile follows automatically
 # - Csvfile changed    -> reload the CSV and set the timeline end to its row count
 # - Applytimeline      -> re-apply the timeline range (e.g. after re-running the pipeline)
+# - Viewmode / Interior* -> move the interior camera now (cook_driver only does it while the timeline plays)
 
 
 def _sync(root):
@@ -13,6 +14,9 @@ def _sync(root):
 
 def onValueChange(par, prev):
     root = par.owner
+    if par.name == "Viewmode" or par.name.startswith("Interior"):
+        root.op("view_cam").module.update(root)
+        return
     sync = _sync(root)
     if par.name == "Audiofile":
         csv = sync.paired_csv(par.eval(), project.folder)

@@ -12,6 +12,7 @@ uniform vec4 uLine;
 uniform vec4  uFog;
 uniform float uFogR;
 uniform vec2  uFogH;
+uniform vec2  uNear;      // interior view only: x = near fade distance [m] (dark below x / 3), y = interior weight 0..1
 
 float fogFactor(vec4 worldPos) {
     vec3 eye = uTDMats[TDCameraIndex()].camInverse[3].xyz;   // camera position in world space
@@ -20,7 +21,8 @@ float fogFactor(vec4 worldPos) {
     float t  = (d - dc) / max(uFogR, 1e-3);           // -1 near side of the hall, +1 far side
     float depth  = 1.0 - uFog.w * smoothstep(-0.6, 1.0, t);
     float height = 1.0 - uFogH.x * (1.0 - smoothstep(0.0, max(uFogH.y, 1e-3), worldPos.y));
-    return depth * height;
+    float near = smoothstep(uNear.x / 3.0, max(uNear.x, 1e-3), d);   // elements right in front of the eye
+    return depth * height * mix(1.0, near, uNear.y);
 }
 
 out Vertex {
@@ -30,6 +32,6 @@ out Vertex {
 void main() {
     vec4 worldSpacePos = TDDeform(P);
     gl_Position = TDWorldToProj(worldSpacePos);
-    float fog = mix(1.0, fogFactor(worldSpacePos), uLine.y);
+    float fog = mix(1.0, fogFactor(worldSpacePos), max(uLine.y, uNear.y));   // inside, markers fade near the eye too
     oVert.color = vec4(1.0, 1.0, 1.0, uLine.x * fog);
 }

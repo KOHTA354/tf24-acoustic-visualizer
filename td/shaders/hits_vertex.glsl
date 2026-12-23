@@ -23,6 +23,7 @@ uniform float uCeil;      // ceiling height [m]
 uniform vec4  uFog;
 uniform float uFogR;
 uniform vec2  uFogH;
+uniform vec2  uNear;      // interior view only: x = near fade distance [m] (dark below x / 3), y = interior weight 0..1
 
 float fogFactor(vec4 worldPos) {
     vec3 eye = uTDMats[TDCameraIndex()].camInverse[3].xyz;   // camera position in world space
@@ -31,7 +32,8 @@ float fogFactor(vec4 worldPos) {
     float t  = (d - dc) / max(uFogR, 1e-3);           // -1 near side of the hall, +1 far side
     float depth  = 1.0 - uFog.w * smoothstep(-0.6, 1.0, t);
     float height = 1.0 - uFogH.x * (1.0 - smoothstep(0.0, max(uFogH.y, 1e-3), worldPos.y));
-    return depth * height;
+    float near = smoothstep(uNear.x / 3.0, max(uNear.x, 1e-3), d);   // elements right in front of the eye
+    return depth * height * mix(1.0, near, uNear.y);
 }
 
 vec2 wallNormal(int i) {   // same order as sim_pixel.glsl: 4 axis walls, then 4 diagonal walls

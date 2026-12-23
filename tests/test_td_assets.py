@@ -66,7 +66,7 @@ def test_material_uniforms_match_shaders():
     for shader, names in expected.items():
         assert set(_uniforms((TD / "shaders" / f"{shader}.glsl").read_text(encoding="utf-8"))) == names, shader
     src = (TD / "build_network.py").read_text(encoding="utf-8")
-    assert '("uHitA", ["parent().par.Wallglow"])' in src and '"lines_vertex"' in src
+    assert '("uHitA", [f"parent().par.Wallglow * ({WALLS})"])' in src and '"lines_vertex"' in src
     for shader in expected:  # every fog user computes the same depth fade
         text = (TD / "shaders" / f"{shader}.glsl").read_text(encoding="utf-8")
         assert "float fogFactor(vec4 worldPos)" in text
@@ -79,7 +79,7 @@ def test_minimal_look_parameters():
     assert 0.0 < rp["Fog"][4] <= 1.0 and 0.0 < rp["Wallglow"][4] <= 1.0 and rp["Wallhold"][4] > 0.0
     assert rp["Hud"][1] == "toggle" and rp["Hud"][4] is True
     alphas = {g: a for g, _, a, _ in BN.LINE_GEOS}
-    assert alphas["geo_room"] == "parent().par.Hallbase"
+    assert alphas["geo_room"] == f"parent().par.Hallbase * ({BN.WALLS})"
     assert "KICK" in alphas["geo_tf24"] and "** 2" in alphas["geo_tf24"]  # sharp flash on the direct sound
     assert 0.5 <= rp["Sourceglow"][4] <= 1.5 and rp["Sourceglow"][0] == "Look"
     src = alphas["geo_src"]  # source pulses with the dry audio (LOUD) and attacks (KICK), scaled by Sourceglow
@@ -218,17 +218,19 @@ def test_hud_and_flash_are_toned_down():
 def test_height_fog_darkens_toward_the_floor():
     rp = {p[2]: p[4] for p in BN.ROOT_PARS}
     assert 0.0 < rp["Heightfog"] <= 0.5 and rp["Heightfogh"] > 1.2  # the source / TF24 height stays partly lit
-    assert dict(BN.FOG_UNIFORMS)["uFogH"] == ["parent().par.Heightfog", "parent().par.Heightfogh"]
+    outside = BN.by_view("parent().par.Heightfog", "0.4 * parent().par.Heightfog")  # weaker inside the hall
+    assert dict(BN.FOG_UNIFORMS)["uFogH"] == [outside, "parent().par.Heightfogh"]
     for shader in ("points_vertex", "streaks_vertex", "hits_vertex", "lines_vertex"):
         text = (TD / "shaders" / f"{shader}.glsl").read_text(encoding="utf-8")
         assert "1.0 - uFogH.x * (1.0 - smoothstep(0.0, max(uFogH.y, 1e-3), worldPos.y))" in text, shader
-        assert "return depth * height;" in text, shader
+        assert "return depth * height * mix(1.0, near, uNear.y);" in text, shader
 
 
 def test_flow_gain_brightens_only_the_flow_particles():
     rp = {p[2]: p[4] for p in BN.ROOT_PARS}
     assert 1.0 < rp["Flowgain"] <= 3.0
-    assert BN.FLOW_UNIFORM == ("uFlow", ["parent().par.Flowgain"])
+    inside = "parent().par.Flowgain * parent().par.Interiorgain"
+    assert BN.FLOW_UNIFORM == ("uFlow", [BN.by_view("parent().par.Flowgain", inside)])
     for shader in ("points_vertex", "streaks_vertex"):
         assert "c.a * uFlow" in (TD / "shaders" / f"{shader}.glsl").read_text(encoding="utf-8"), shader
     hits = (TD / "shaders" / "hits_vertex.glsl").read_text(encoding="utf-8")
@@ -645,7 +647,7 @@ def test_dynamics_parameters_and_kick_channels():
     assert "par.Traildecay" in src and "lagCHOP" in src
     # exposure follows the audio that is actually played (audio_in -> RMS -> dB over Loudrange)
     assert "audio_mono" in BN.LOUD_EXPR and "Loudrange" in BN.LOUD_EXPR and "log10" in BN.LOUD_EXPR
-    assert dict(BN.SIM_UNIFORMS)["uLoud"] == ["float(op('LOUD')['loud'])", "op('scene').par.Loudweight"]
+    assert dict(BN.SIM_UNIFORMS)["uLoud"][0] == "float(op('LOUD')['loud'])"
 
 
 def test_attack_flash_is_scoped_to_newborn_particles():
@@ -656,7 +658,7 @@ def test_attack_flash_is_scoped_to_newborn_particles():
     shader = (TD / "shaders" / "sim_pixel.glsl").read_text(encoding="utf-8")
     assert "exp(-age / max(uFlash.x" in shader and "uDyn.w * kick * fresh" in shader
     src = (TD / "build_network.py").read_text(encoding="utf-8")
-    assert "par.Loudrise" in src and "par.Loudfall" in src
+    assert 'S + "Loudrise"' in src and 'S + "Loudfall"' in src
 
 
 def test_low_view_is_close_wide_and_front_oblique():
@@ -688,3 +690,115 @@ def test_low_view_is_close_wide_and_front_oblique():
     assert np.abs(np.diff(ys, 2)).max() < 1e-3  # smooth height
     fovs = np.array([BN.orbit_fov(t, rp, 33.95) for t in ts])
     assert np.abs(np.diff(fovs)).max() < 0.1  # the lens eases (< 0.1 deg per frame)
+
+
+# ---------------------------------------------------------------------------- interior view
+
+
+def _hall():
+    sp = {p[2]: p[4] for p in BN.SCENE_PARS}
+    return tuple(sp[n] for n in ("Hallcx", "Hallcz", "Hallr", "Halla", "Ceiling")), sp["Mic"], sp["Src"]
+
+
+def test_view_parameters_default_to_the_exterior():
+    pars = {p[2]: p for p in BN.ROOT_PARS}
+    assert pars["Viewmode"][4] == ("exterior", "interior", "auto")  # first = default
+    assert pars["Interiorpose"][4] == ("tf24", "corner", "drift")
+    assert 80.0 <= pars["Interiorfov"][4] <= 90.0
+    assert {pars[n][0] for n in ("Viewmode", "Interiorpose", "Interiorfov")} == {"Camera"}
+    assert pars["Cammode"][4] == ("orbit", "manual", "preset")  # exterior cameras as before
+    assert "view_cam" in BN.SCRIPT_FILES
+
+
+def test_interior_settings_do_not_touch_the_exterior_picture():
+    """With VIEW = 0 every view-dependent uniform equals the plain exterior parameter; with 1 the interior one."""
+    import types
+
+    rp = {p[2]: p[4] for p in BN.ROOT_PARS}
+    sp = {p[2]: p[4] for p in BN.SCENE_PARS}
+
+    def ev(expr, w):
+        ops = {"VIEW": {"inside": w}, "scene": types.SimpleNamespace(par=types.SimpleNamespace(**sp))}
+        parent = types.SimpleNamespace(par=types.SimpleNamespace(**rp))
+        return eval(expr, {"op": ops.get, "parent": lambda: parent})  # noqa: S307 - our own expressions
+
+    fog = dict(BN.FOG_UNIFORMS)
+    exterior = {
+        fog["uFog"][3]: rp["Fog"],
+        fog["uFogR"][0]: sp["Hallr"],
+        fog["uFogH"][0]: rp["Heightfog"],
+        BN.FLOW_UNIFORM[1][0]: rp["Flowgain"],
+        BN.GRAZE: rp["Grazefade"],
+        fog["uNear"][1]: 0.0,
+        BN.WALLS: 1.0,
+        dict(BN.SIM_UNIFORMS)["uLoud"][1]: sp["Loudweight"],
+        dict(BN.SIM_UNIFORMS)["uWall"][0]: rp["Wallhold"],
+        BN.HUD_BRIGHT: rp["Hudbright"],
+        dict((g[0], g[2]) for g in BN.LINE_GEOS)["geo_room"]: rp["Hallbase"],
+        dict((g[0], g[2]) for g in BN.LINE_GEOS)["geo_floor"]: rp["Gridbase"],
+    }
+    for expr, want in exterior.items():
+        assert ev(expr, 0.0) == want, expr
+    assert ev(fog["uFog"][3], 1.0) == pytest.approx(rp["Interiorfog"]) and rp["Interiorfog"] < rp["Fog"]
+    assert 0.0 < ev(BN.GRAZE, 1.0) < rp["Grazefade"]
+    for shader in ("points", "streaks", "hits", "lines"):  # weight 0 -> factor exactly 1
+        text = (TD / "shaders" / f"{shader}_vertex.glsl").read_text(encoding="utf-8")
+        assert "mix(1.0, near, uNear.y)" in text, shader
+
+
+def test_interior_poses_stay_inside_and_see_the_source():
+    import numpy as np
+
+    vc = _load_script("view_cam")
+    hall, mic, src = _hall()
+    fov = next(p[4] for p in BN.ROOT_PARS if p[2] == "Interiorfov")
+    for pose in ("tf24", "corner", "drift"):
+        prev = None
+        for t in np.arange(0.0, 600.0, 0.1):
+            eye, tgt = vc.interior_pose(pose, t, mic, src, hall)
+            assert vc.wall_gap(eye, hall) >= vc.HALL_MARGIN - 1e-9, (pose, t)
+            assert np.abs(_ndc(eye, tgt, fov, [src])).max() <= 0.9, (pose, t)  # the source is always in the frame
+            assert math.dist(eye, mic) > 1.5 and math.dist(eye, src) > 4.0  # markers never fill the picture
+            if pose != "drift":
+                assert np.abs(_ndc(eye, tgt, fov, [mic])).max() <= 0.9, (pose, t)  # and so is the TF24
+            if prev is not None:
+                assert math.dist(eye, prev) < 0.15  # < 1.5 m/s
+            prev = eye
+    eyes = np.array([vc.interior_pose("drift", t, mic, src, hall)[0] for t in np.arange(0.0, 60.0, 0.5)])
+    assert np.ptp(eyes[:, 0]) > 5.0  # drift really moves (parallax)
+
+
+def test_interior_eye_is_pulled_back_inside_small_halls():
+    vc = _load_script("view_cam")
+    hall, mic, src = _hall()
+    small = (0.0, 0.0, 5.0, 1.0, 3.0)
+    for pose in ("tf24", "corner", "drift"):
+        eye, _ = vc.interior_pose(pose, 12.0, mic, src, small, drift=3.0)
+        assert vc.wall_gap(eye, small) >= vc.HALL_MARGIN - 1e-9
+    assert vc.keep_inside((1.0, 2.0, 1.0), hall) == pytest.approx((1.0, 2.0, 1.0))
+    assert vc.wall_gap((30.0, 2.0, 0.0), hall) < 0
+
+
+def test_auto_view_flies_in_and_out_without_a_cut():
+    import numpy as np
+
+    vc = _load_script("view_cam")
+    hall, mic, src = _hall()
+    rp = {p[2]: p[4] for p in BN.ROOT_PARS}
+    for track_s in (33.95, 180.0):
+        ts = np.arange(0.0, track_s, 1 / 60)
+        w = np.array([vc.auto_weight(t, track_s, rp["Autoin"], rp["Autoout"], rp["Autofade"]) for t in ts])
+        assert w[ts < 0.3 * track_s].max() == 0.0 and w[ts > 0.95 * track_s].max() == 0.0  # opens and ends outside
+        assert w.max() == pytest.approx(1.0) and np.abs(np.diff(w)).max() < 0.01
+        eyes = []
+        for t, k in zip(ts, w, strict=True):
+            out = (*BN.orbit_pose(t, rp, mic, src, track_s), BN.orbit_fov(t, rp, track_s))
+            eyes.append(vc.blend(out, (*vc.interior_pose("tf24", t, mic, src, hall), 85.0), k)[0])
+        assert np.linalg.norm(np.diff(eyes, axis=0), axis=1).max() < 0.2  # < 12 m/s, no jump
+    assert vc.auto_weight(10.0, 30.0, 0.8, 0.2, 5.0) == 0.0
+
+
+def test_view_cam_look_rotation_matches_builder():
+    vc = _load_script("view_cam")
+    for eye, tgt in (((1.0, 2.0, 4.0), (0.0, 2.7, -8.0)), ((8.0, 1.4, 4.6), (0.0, 2.2, -3.8))):
+        assert vc.look_rotation(eye, tgt) == pytest.approx(BN.look_rotation(eye, tgt))
