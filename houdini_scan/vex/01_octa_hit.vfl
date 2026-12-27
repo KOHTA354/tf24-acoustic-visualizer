@@ -1,0 +1,122 @@
+// 01_octa_hit.vfl  -- exact hit of the segment prevP -> P with the octagonal hall (8 walls + floor + ceiling)
+// Node: POP Wrangle directly after 00b_flow_advect (which wrote v@prevP and moved v@P). Sim substeps must be 1.
+//
+// The hall is an intersection of 10 half spaces  dot(p - center, n_i) <= d_i  (n_i = outward normal):
+//   i = 0..7  walls, normal angle wall_phase_rad + i * 45 deg in XZ (0 = +X, 2 = +Z)
+//             even i: wall_apothem (11.5 m), odd i: wall_apothem_diag (9.963 m) -- NOT a regular octagon
+//   i = 8 floor (floor_y), i = 9 ceiling (ceiling_y)
+// If several planes are crossed (corners), only the most penetrated one makes a hit; the rest just hold P inside.
+// Writes: v@hitP, v@hitN (INWARD normal), f@hit_energy, i@last_hit_frame, i@hit_surf (-1 none), i@hit_step (0 / 1).
+
+function vector plane_normal(int i; float phase)
+{
+    vector n = set(0.0, 0.0, 0.0);
+    if (i == 8) n = set(0.0, -1.0, 0.0);
+    else if (i == 9) n = set(0.0, 1.0, 0.0);
+    else
+    {
+        float a = phase + float(i) * 0.78539816339;
+        n = set(cos(a), 0.0, sin(a));
+    }
+    return n;
+}
+
+function float plane_dist(int i; float apothem; float apothem_diag; float floory; float ceily)
+{
+    // measured from center = (hall_center_x, 0, hall_center_z)
+    float d = (i % 2 == 0) ? apothem : apothem_diag;
+    if (i == 8) d = -floory;
+    if (i == 9) d = ceily;
+    return d;
+}
+
+float apothem = chf("wall_apothem");
+float apodiag = chf("wall_apothem_diag");
+float phase   = chf("wall_phase_rad");
+float floory  = chf("floor_y");
+float ceily   = chf("ceiling_y");
+float rest    = chf("restitution");
+float scatter = chf("diffuse");
+float hold    = chf("hit_hold_s");
+float efloor  = chf("hit_energy_floor");
+vector center = set(chf("hall_center_x"), 0.0, chf("hall_center_z"));
+
+// first step of a particle: no hit yet
+if (i@hit_init == 0)
+{
+    i@hit_init = 1;
+    i@hit_surf = -1;
+    i@last_hit_frame = -100000;
+    f@hit_energy = 0.0;
+    v@hitP = v@P;
+    v@hitN = set(0.0, 1.0, 0.0);
+}
+i@hit_step = 0;
+f@hit_energy *= exp(-f@TimeInc / max(hold, 1e-3));
+
+vector a = v@prevP - center;
+vector p = v@P - center;
+
+int best = -1;
+float depth = 0.0;
+for (int i = 0; i < 10; i++)
+{
+    float s = dot(p, plane_normal(i, phase)) - plane_dist(i, apothem, apodiag, floory, ceily);
+    if (s > depth) { depth = s; best = i; }
+}
+
+if (best >= 0)
+{
+    vector n = plane_normal(best, phase);
+    float d  = plane_dist(best, apothem, apodiag, floory, ceily);
+    float s0 = dot(a, n) - d;                 // <= 0 when the step started inside
+    float s1 = dot(p, n) - d;                 // > 0
+    float t  = (s0 < 0.0) ? clamp(s0 / (s0 - s1), 0.0, 1.0) : 0.0;
+    vector h = lerp(a, p, t);
+
+    // near a corner h can still be outside a second plane: slide it back onto the hall surface
+    for (int k = 0; k < 3; k++)
+        for (int i = 0; i < 10; i++)
+        {
+            vector ni = plane_normal(i, phase);
+            float over = dot(h, ni) - plane_dist(i, apothem, apodiag, floory, ceily);
+            if (over > 0.0) h -= ni * over;
+        }
+
+    // mirror the rest of the step and the velocity (normal part x restitution), then scatter a little
+    vector rem = p - h;
+    p = h + rem - n * ((1.0 + rest) * max(dot(rem, n), 0.0));
+    vector vel = v@v;
+    float vn = dot(vel, n);
+    if (vn > 0.0) vel -= n * ((1.0 + rest) * vn);
+    float sp = length(vel);
+    if (sp > 1e-5 && scatter > 0.0)
+    {
+        float f = float(int(rint(@Frame)));
+        float r1 = rand(set(float(i@id) + 0.5, f, 53.0));
+        float r2 = rand(set(float(i@id) + 0.5, f, 59.0));
+        float r3 = rand(set(float(i@id) + 0.5, f, 61.0));
+        vector r = normalize(set(r1, r2, r3) * 2.0 - set(0.9999, 0.9998, 0.9997));
+        vel = normalize(lerp(vel / sp, r, scatter * 0.5)) * sp;
+        float back = dot(vel, n);
+        if (back > 0.0) vel -= n * (2.0 * back);     // never scatter into the wall
+    }
+    v@v = vel;
+
+    // the mirrored point may cross another plane in a corner: hold it inside without a second hit
+    for (int k = 0; k < 3; k++)
+        for (int i = 0; i < 10; i++)
+        {
+            vector ni = plane_normal(i, phase);
+            float over = dot(p, ni) - plane_dist(i, apothem, apodiag, floory, ceily);
+            if (over > 0.0) p -= ni * (over + 1e-4);
+        }
+
+    v@P = p + center;
+    v@hitP = h + center;
+    v@hitN = -n;
+    i@hit_surf = best;
+    i@hit_step = 1;
+    i@last_hit_frame = int(rint(@Frame));
+    f@hit_energy = max(f@hit_energy, max(f@drive, efloor));
+}

@@ -1,0 +1,78 @@
+// 05_wall_strokes.vfl  -- short-lived dashes lying on the surface that was hit
+// Node: Attribute Wrangle, Run Over = Points, after a Trail SOP (Result Type = Preserve Original) that gathers the hit
+// points (00d) of the last stroke_life_s seconds. A dash keeps fading even if its particle has died.
+//   walls           -> horizontal, along the wall (traces the octagon)
+//   floor / ceiling -> arc of the circle around the hall centre
+
+float fps    = chf("fps");
+float dash_life   = max(chf("stroke_life_s"), 1e-3);
+float len0   = chf("stroke_length");
+float width  = chf("width");
+float gain   = chf("alpha_gain");
+float floorw = chf("floor_weight");           // floor / ceiling brightness relative to the walls
+int   segs   = max(chi("segments"), 2);
+float apothem = chf("wall_apothem");
+float apodiag = chf("wall_apothem_diag");
+float phase   = chf("wall_phase_rad");
+vector center = set(chf("hall_center_x"), 0.0, chf("hall_center_z"));
+
+addpointattrib(0, "curveu", 0.0);
+addpointattrib(0, "width", 0.0);
+addpointattrib(0, "Alpha", 0.0);
+
+float dash_age = (@Frame - float(i@last_hit_frame)) / fps;
+float energy = f@hit_energy * exp(-3.0 * dash_age / dash_life);
+int is_wall = (i@hit_surf >= 0 && i@hit_surf < 8);
+
+if (dash_age >= 0.0 && dash_age <= dash_life && i@hit_surf >= 0 && energy > 0.004)
+{
+    vector n = normalize(v@hitN);
+    vector h = v@hitP - center;
+    float hlen = 0.5 * len0 * (0.4 + 0.6 * clamp(energy, 0.0, 1.0));
+    float lo = -hlen;
+    float hi = hlen;
+    vector tangent = set(1.0, 0.0, 0.0);
+    float radius = sqrt(h.x * h.x + h.z * h.z);
+    if (is_wall)
+    {
+        tangent = normalize(cross(set(0.0, 1.0, 0.0), n));
+        for (int i = 0; i < 8; i++)            // stop the dash at the corner of the octagon
+        {
+            if (i == i@hit_surf) continue;
+            float a = phase + float(i) * 0.78539816339;
+            vector ni = set(cos(a), 0.0, sin(a));
+            float slope = dot(tangent, ni);
+            float room = max(((i % 2 == 0) ? apothem : apodiag) - dot(h, ni), 0.0);
+            if (slope > 1e-4) hi = min(hi, room / slope);
+            if (slope < -1e-4) lo = max(lo, room / slope);
+        }
+    }
+
+    int prim = addprim(0, "polyline");
+    for (int k = 0; k <= segs; k++)
+    {
+        float u = float(k) / float(segs);
+        float s = lerp(lo, hi, u);
+        vector q = h + tangent * s;
+        if (!is_wall && radius > 0.3)          // rotate around the vertical axis of the hall
+        {
+            float a = s / radius;
+            q = set(h.x * cos(a) - h.z * sin(a), h.y, h.x * sin(a) + h.z * cos(a));
+            for (int i = 0; i < 8; i++)        // the circle leaves the octagon next to a wall: slide it back in
+            {
+                float b = phase + float(i) * 0.78539816339;
+                vector ni = set(cos(b), 0.0, sin(b));
+                q -= ni * max(dot(q, ni) - ((i % 2 == 0) ? apothem : apodiag), 0.0);
+            }
+        }
+        q += center + n * 0.004;               // 4 mm off the surface: no z-fighting with the map points
+        float taper = 1.0 - abs(2.0 * u - 1.0);
+        int pt = addpoint(0, q);
+        setpointattrib(0, "surfN", pt, n);       // not N: Karma would draw flat ribbons
+        setpointattrib(0, "curveu", pt, u);
+        setpointattrib(0, "width", pt, width * lerp(0.3, 1.0, taper));
+        setpointattrib(0, "Alpha", pt, clamp(gain * energy * taper * (is_wall ? 1.0 : floorw), 0.0, 1.0));
+        addvertex(0, prim, pt);
+    }
+}
+removepoint(0, @ptnum);

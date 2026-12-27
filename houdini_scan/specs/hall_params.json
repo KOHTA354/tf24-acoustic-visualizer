@@ -1,0 +1,19 @@
+{
+  "source": "docs/touchdesigner_setup.md 1-2 / td/build_network.py SCENE_PARS (commit a8d9251)",
+  "units": "metres, radians; Y up, floor at Y = 0, TF24 at X = Z = 0, TF24 front = -Z (same axes as the TouchDesigner scene)",
+  "hall_center_x": 0.5,
+  "hall_center_z": 0.0,
+  "wall_apothem": 11.5,
+  "wall_apothem_diag": 9.963134546918454,
+  "wall_straight_half_length": 2.59,
+  "wall_phase_rad": 0.0,
+  "wall_angle_step_rad": 0.7853981633974483,
+  "floor_y": 0.0,
+  "ceiling_y": 8.0,
+  "source_pos": [0.0, 1.2, -8.0],
+  "tf24_pos": [0.0, 1.2, 0.0],
+  "unverified": {
+    "ceiling_y": "8.0 m is a placeholder: not measured",
+    "source_pos.y": "1.2 m assumes the source is at the TF24 height: not measured"
+  }
+}

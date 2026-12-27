@@ -1,0 +1,13 @@
+{
+  "name": "v04",
+  "track": "forever_v04",
+  "start": 1,
+  "end": 3850,
+  "preroll": 390,
+  "camera": "camera_v04_one_take.json",
+  "loud_ref_db": -1.74,
+  "flow_range_db": 18.0,
+  "intro_floor": 0.08,
+  "intro_end_s": 15.2,
+  "intro_fade_s": 0.4
+}

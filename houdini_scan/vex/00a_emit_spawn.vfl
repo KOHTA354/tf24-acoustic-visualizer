@@ -1,0 +1,87 @@
+// 00a_emit_spawn.vfl  -- birth points for this frame (source of the POP network)
+// Node: Attribute Wrangle, Run Over = Detail (only once), input 0 EMPTY, input 1 = CTRL (one point per CSV row)
+// Output: points at the source with v, band, lifespan, prevP. The POP Source emits ALL of them once per step.
+// Rows before the start of the track (row < 0) use the track's mean values: that is the pre-roll of the warm start.
+
+function float ctl(string name; string mean_name; int row; int nrows)
+{
+    float x = 0.0;
+    if (row < 0) x = detail(1, mean_name, 0);
+    else if (row < nrows) x = point(1, name, row);
+    return x;
+}
+
+float fps       = chf("fps");
+int   offset    = chi("csv_offset");          // CSV row = frame - 1 + csv_offset
+float pool      = chf("pool_points");         // size of the virtual particle pool (131072 in TouchDesigner)
+float rate      = chf("spawn_rate");          // 1/s at emission = 1
+float speed     = chf("speed");
+float cone      = radians(chf("cone_deg"));
+float srcrad    = chf("source_radius");
+// VISUAL AID, NOT MEASURED DATA: this share of the births leaves in all directions instead of the 65 deg cone, so that
+// the walls behind the source get points too and the octagon reads as a closed room. 0 = off. Dimmed in 00b (omni_*).
+float omni_share = clamp(chf("omni_share"), 0.0, 1.0);
+float lifescale = chf("life_scale");
+float kickspeed = chf("kick_speed");
+vector src      = chv("source_pos");
+vector mic      = chv("tf24_pos");
+
+int frame = int(rint(@Frame));
+int row   = frame - 1 + offset;
+int nrows = npoints(1);
+
+string bands[] = array("1k", "2k", "4k");
+float  share[] = array(0.25, 0.50, 0.25);
+float  baselife[] = array(7.0, 5.0, 2.5);
+float  spdk[] = array(0.7, 1.0, 1.4);
+
+vector axis = normalize(mic - src);
+vector helper = set(0.0, 1.0, 0.0);
+if (abs(axis.y) > 0.99) helper = set(1.0, 0.0, 0.0);
+vector t1 = normalize(cross(axis, helper));
+vector t2 = cross(axis, t1);
+
+for (int b = 0; b < 3; b++)
+{
+    string tag = bands[b];
+    float emission = ctl("emission_" + tag, "mean_emission_" + tag, row, nrows);
+    float level    = ctl("magnitude_" + tag, "mean_magnitude_" + tag, row, nrows);
+    float kick     = ctl("kick_" + tag, "mean_kick_" + tag, row, nrows);
+    float mean_e   = detail(1, "mean_emission_" + tag, 0);
+
+    // TouchDesigner only revives dead particles: on average 1 / (1 + q L) of the pool is dead
+    float life0 = baselife[b] * lifescale;
+    float dead_share = 1.0 / (1.0 + mean_e * rate * life0);
+    float expected = pool * share[b] * dead_share * clamp(emission * rate / fps, 0.0, 1.0);
+    int count = int(floor(expected));
+    float rnd_count = rand(set(float(frame), float(b), 3.0));
+    if (rnd_count < expected - float(count)) count += 1;
+
+    for (int i = 0; i < count; i++)
+    {
+        vector seed = set(float(i) + 0.5, float(frame), float(b) * 17.0);
+        float r1 = rand(seed + set(0.0, 0.0, 1.0));
+        float r2 = rand(seed + set(0.0, 0.0, 2.0));
+        float r3 = rand(seed + set(0.0, 0.0, 3.0));
+        float r4 = rand(seed + set(0.0, 0.0, 4.0));
+        float r5 = rand(seed + set(0.0, 0.0, 5.0));
+        float r6 = rand(seed + set(0.0, 0.0, 6.0));
+
+        float r7 = rand(seed + set(0.0, 0.0, 7.0));
+        int omni = (r7 < omni_share);
+
+        float ct = lerp(1.0, omni ? -1.0 : cos(cone), r1);   // uniform over the spherical cap (omni: whole sphere)
+        float st = sqrt(max(0.0, 1.0 - ct * ct));
+        float ph = 6.28318530718 * r2;
+        vector dir = normalize(axis * ct + (t1 * cos(ph) + t2 * sin(ph)) * st);
+        vector pos = src + (set(r3, r4, r5) * 2.0 - set(1.0, 1.0, 1.0)) * srcrad;
+        vector vel = dir * (speed * spdk[b] * (0.6 + 0.8 * level) * (1.0 + kickspeed * kick));
+
+        int pt = addpoint(0, pos);
+        setpointattrib(0, "v", pt, vel);
+        setpointattrib(0, "prevP", pt, pos);
+        setpointattrib(0, "band", pt, b);
+        setpointattrib(0, "omni", pt, omni);
+        setpointattrib(0, "lifespan", pt, life0 * lerp(0.7, 1.3, r6));
+    }
+}

@@ -1,0 +1,8 @@
+// 00c_flow_select.vfl  -- thin the particles that become long flow curves, and stamp the sampled frame
+// Node: Attribute Wrangle, Run Over = Points, BEFORE the Trail SOP. Trail cooks this node at past frames too, so
+// sample_frame records which frame each trail point came from: 02 does not depend on Trail's point order.
+
+float fraction = chf("flow_fraction");
+float r = rand(set(float(i@id) + 0.5, 7.0, 1.0));
+if (r >= fraction) removepoint(0, @ptnum);
+f@sample_frame = @Frame;

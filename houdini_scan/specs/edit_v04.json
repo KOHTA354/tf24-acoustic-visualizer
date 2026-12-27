@@ -1,0 +1,10 @@
+{
+  "note": "v04 audio: break (180-210 s) + last climax and the real ending (285 s - end). Times in seconds of the source.",
+  "source": "forever.wav",
+  "name": "forever_v04",
+  "parts": [[180.0, 210.0], [285.0, null]],
+  "join_fade_ms": 5.0,
+  "true_peak_dbtp": -1.0,
+  "frames": 3850,
+  "tail_fade_s": [60.05, 60.35]
+}

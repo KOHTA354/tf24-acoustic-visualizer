@@ -1,0 +1,25 @@
+// 00d_hits_prepare.vfl  -- keep only the wall hits of THIS frame and give each one its voxel key
+// Node: Attribute Wrangle, Run Over = Points, after cache_particles. Feeds wall_map (03 / 04) and wall_strokes (05).
+
+float voxel   = max(chf("voxel_size"), 1e-3);
+vector center = set(chf("hall_center_x"), chf("floor_y"), chf("hall_center_z"));
+float reach   = max(chf("wall_apothem"), chf("wall_apothem_diag")) + 1.0;
+
+if (i@hit_step == 0)
+{
+    removepoint(0, @ptnum);
+}
+else
+{
+    v@P = v@hitP;
+    v@v = set(0.0, 0.0, 0.0);
+    i@last_hit_frame = int(rint(@Frame));     // SOP time: independent of how DOPs number the step
+
+    // 10 bits per axis; a voxel that is too small for the hall would alias keys, so clamp it
+    float vox = max(voxel, 2.0 * reach / 1022.0);
+    vector rel = (v@hitP - center + set(reach, 1.0, reach)) / vox;
+    int ix = clamp(int(floor(rel.x)), 0, 1023);
+    int iy = clamp(int(floor(rel.y)), 0, 1023);
+    int iz = clamp(int(floor(rel.z)), 0, 1023);
+    i@vkey = ix + 1024 * (iy + 1024 * iz);
+}

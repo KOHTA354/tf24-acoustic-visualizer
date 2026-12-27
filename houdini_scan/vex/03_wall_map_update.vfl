@@ -1,0 +1,29 @@
+// 03_wall_map_update.vfl  -- update the voxels that already exist in the resident LiDAR map
+// Node: Attribute Wrangle INSIDE the Solver SOP, Run Over = Points
+//   input 0 = Prev_Frame (the map), input 1 = this frame's hits (00d, with i@vkey)
+// Each map point writes only ITSELF, so any number of hits in one voxel cannot race. New voxels are made by 04.
+
+float dt     = 1.0 / max(chf("fps"), 1.0);
+float decay  = chf("map_decay_s");            // 0 = permanent
+float pdecay = chf("pulse_decay_s");
+float gain   = chf("strength_gain");
+
+if (decay > 0.0) f@map_strength *= exp(-dt / decay);
+f@pulse_val *= exp(-dt / max(pdecay, 1e-3));
+
+int hits[] = findattribval(1, "point", "vkey", i@vkey);
+float sum = 0.0;
+float peak = 0.0;
+foreach (int h; hits)
+{
+    float e = point(1, "hit_energy", h);
+    sum += e;
+    peak = max(peak, e);
+}
+if (len(hits) > 0)
+{
+    f@map_strength = 1.0 - (1.0 - clamp(f@map_strength, 0.0, 1.0)) * exp(-gain * sum);
+    f@pulse_val = max(f@pulse_val, peak);     // re-ignite
+    i@hit_count += len(hits);
+    i@last_hit_frame = int(rint(@Frame));
+}

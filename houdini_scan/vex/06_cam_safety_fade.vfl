@@ -1,0 +1,80 @@
+// 06_cam_safety_fade.vfl  -- camera-dependent fades + channel packing. LAST node before Solaris, never cached.
+// Node: Attribute Wrangle, Run Over = Points, one copy per branch (layer: 0 flow, 1 wall map, 2 wall strokes)
+//   R = flow curves   G = resident LiDAR map   B = scan pulse + wall strokes      (linear, scene referred)
+// Near fade: 0 at near_start (0.5 m) .. 1 at near_end (1.6 m) from the camera.
+// Flow exposure: the flow curves follow CTRL flow_loud of THIS frame (flow_floor in silence). It is applied here, after
+//   the caches, so its rise / fall times (load_tf24_csv.py) can be tuned without writing them again.
+//   Until intro_end_s the floor is intro_floor; it eases to flow_floor over the last intro_fade_s (0 = no intro).
+// Graze fade: floor / ceiling elements seen closer to edge-on than |cos| = graze would pile up into a bright band.
+
+int   layer = chi("layer");
+string ctrl = chs("ctrl");                    // op:/obj/tf24/CTRL
+int offset  = chi("csv_offset");
+float flow_floor = chf("flow_floor");
+float intro_floor = chf("intro_floor");
+float intro_end = chf("intro_end_s");
+float intro_fade = chf("intro_fade_s");
+vector eye  = chv("eye");                     // camera position; the builder drives it with origin()
+float near0 = chf("near_start");
+float near1 = max(chf("near_end"), near0 + 1e-3);
+float graze = chf("graze");
+float gain  = chf("gain");
+float pulse_gain = chf("pulse_gain");
+float cull  = chf("cull");
+float ptwidth = chf("point_width");
+
+vector to_eye = eye - v@P;
+float d = length(to_eye);
+float k = smooth(near0, near1, d);
+
+if (layer > 0 && graze > 0.0 && d > 1e-4)
+{
+    vector n = point(0, "surfN", @ptnum);    // read, not bound: @N on a curve would turn it into a ribbon
+    if (abs(n.y) > 0.5)                        // floor and ceiling only
+    {
+        float facing = abs(dot(to_eye / d, n));
+        k *= smooth(0.25 * graze, graze, facing);
+    }
+}
+
+// read with point(): a bound f@Alpha would be created as 0 on the map points and hide them in the viewport
+float alpha = point(0, "Alpha", @ptnum);
+float strength = point(0, "map_strength", @ptnum);
+float pulse = point(0, "pulse_val", @ptnum);
+vector rgb = set(0.0, 0.0, 0.0);
+if (layer == 0)
+{
+    float exposure = 1.0;
+    if (ctrl != "")                            // scenes built before v02 have the exposure in their caches
+    {
+        int row = int(rint(@Frame)) - 1 + offset;
+        float loud = 0.0;
+        float t = 0.0;
+        if (row >= 0 && row < npoints(ctrl))
+        {
+            loud = point(ctrl, "flow_loud", row);
+            t = point(ctrl, "time_s", row);
+        }
+        else if (row < 0) loud = detail(ctrl, "mean_flow_loud", 0);
+        float intro = 0.0;
+        if (intro_end > 0.0) intro = 1.0 - smooth(intro_end - max(intro_fade, 1e-3), intro_end, t);
+        exposure = lerp(lerp(flow_floor, intro_floor, intro), 1.0, loud);
+    }
+    rgb = set(alpha * gain * exposure, 0.0, 0.0);
+}
+if (layer == 1) rgb = set(0.0, strength * gain, pulse * pulse_gain);
+if (layer == 2) rgb = set(0.0, 0.0, alpha * gain);
+rgb *= k;
+
+// colour x opacity reproduces rgb over black; colour > 1 only when rgb itself is > 1
+float a = max(rgb.x, max(rgb.y, rgb.z));
+f@tf24_alpha = clamp(a, 0.0, 1.0);
+v@Cd = rgb / max(f@tf24_alpha, 1e-6);
+setpointattrib(0, "Alpha", @ptnum, f@tf24_alpha);   // viewport / flipbook only: OUT_* deletes it before Solaris
+
+if (layer == 1)
+{
+    // set only here: a bound @pscale would also create pscale = 0 on the curves and hide them
+    if (a < cull) removepoint(0, @ptnum);      // points only: removing curve points would re-join lines
+    else setpointattrib(0, "pscale", @ptnum, 0.5 * ptwidth);
+}

@@ -1,0 +1,13 @@
+# heavy or regenerated data
+cache/
+renders/
+backup/
+*.bgeo.sc
+*.bgeo
+*.exr
+*.mov
+*.wav
+# scenes are rebuilt by scripts/build_houdini_scene.py
+hip/*
+!hip/.gitkeep
+__pycache__/

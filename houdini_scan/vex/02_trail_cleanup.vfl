@@ -1,0 +1,81 @@
+// 02_trail_cleanup.vfl  -- split / delete warped trail lines, then taper width and alpha along curveu
+// Node: Attribute Wrangle, Run Over = Primitives, after Trail SOP (Preserve Original) and Add SOP (one line per id).
+// Needs point attributes id, sample_frame (00c) and bright (00b).
+// A segment is a warp if it joins two particles, skips frames, or is longer than max_speed allows.
+// curveu: 0 = oldest point (tail) .. 1 = newest point (head), whatever order Trail used.
+
+float fps      = chf("fps");
+float maxspeed = chf("max_speed");            // m/s, above the fastest possible particle
+float inc      = max(chf("trail_inc"), 1.0);  // Trail Increment (frames)
+float width    = chf("width");
+float tailpow  = chf("tail_power");
+float headu    = clamp(chf("head_taper"), 0.001, 0.5);
+float gain     = chf("alpha_gain");
+float live     = clamp(chf("live_weight"), 0.0, 1.0);  // 0 = each point keeps the brightness it had when it was
+                                              // sampled, 1 = the whole line follows the sound of this frame
+
+addpointattrib(0, "curveu", 0.0);
+addpointattrib(0, "width", 0.0);
+addpointattrib(0, "Alpha", 0.0);
+
+int pts[] = primpoints(0, @primnum);
+int n = len(pts);
+int start = 0;
+int broken = 0;
+int runs_a[];
+int runs_b[];
+
+for (int i = 1; i <= n; i++)
+{
+    int cut = (i == n);
+    if (!cut)
+    {
+        vector pa = point(0, "P", pts[i - 1]);
+        vector pb = point(0, "P", pts[i]);
+        int ia = point(0, "id", pts[i - 1]);
+        int ib = point(0, "id", pts[i]);
+        float fa = point(0, "sample_frame", pts[i - 1]);
+        float fb = point(0, "sample_frame", pts[i]);
+        float df = abs(fb - fa);
+        if (ia != ib || df < 0.5 || df > inc * 1.5 || distance(pa, pb) > maxspeed * df / fps)
+        {
+            cut = 1;
+            broken = 1;
+        }
+    }
+    if (cut)
+    {
+        append(runs_a, start);
+        append(runs_b, i - 1);
+        start = i;
+    }
+}
+
+for (int r = 0; r < len(runs_a); r++)
+{
+    int first = runs_a[r];
+    int last  = runs_b[r];
+    if (last <= first)                         // a single point is not a line
+    {
+        removepoint(0, pts[first]);
+        continue;
+    }
+    float f0 = point(0, "sample_frame", pts[first]);
+    float f1 = point(0, "sample_frame", pts[last]);
+    float now = point(0, "bright", (f1 >= f0) ? pts[last] : pts[first]);   // brightness at the head
+    int prim = -1;
+    if (broken) prim = addprim(0, "polyline");
+    else setprimintrinsic(0, "closed", @primnum, 0);   // a closed polygon would be a mesh in USD
+    for (int i = first; i <= last; i++)
+    {
+        float f = point(0, "sample_frame", pts[i]);
+        float b = point(0, "bright", pts[i]);
+        float u = clamp((f - min(f0, f1)) / max(abs(f1 - f0), 1e-3), 0.0, 1.0);
+        float taper = pow(u, tailpow) * smooth(0.0, headu, 1.0 - u + headu * 0.35);
+        setpointattrib(0, "curveu", pts[i], u);
+        setpointattrib(0, "width", pts[i], width * lerp(0.15, 1.0, taper));
+        setpointattrib(0, "Alpha", pts[i], clamp(gain * lerp(b, now, live) * taper, 0.0, 1.0));
+        if (broken) addvertex(0, prim, pts[i]);
+    }
+}
+if (broken || n < 2) removeprim(0, @primnum, 0);

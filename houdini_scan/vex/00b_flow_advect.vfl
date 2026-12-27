@@ -1,0 +1,83 @@
+// 00b_flow_advect.vfl  -- one time step of the flow: curl noise, steering at the TF24, drag, move
+// Node: POP Wrangle, wired AFTER the POP Source and BEFORE 01_octa_hit.
+// The POP Solver must have Integrate Velocity and Integrate Positions switched OFF: this file moves the particles, so
+// the very next node (01) sees the exact segment prevP -> P and the cached positions never lie outside the hall.
+
+function float ctl(string geo; string name; string mean_name; int row; int nrows)
+{
+    float x = 0.0;
+    if (row < 0) x = detail(geo, mean_name, 0);
+    else if (row < nrows) x = point(geo, name, row);
+    return x;
+}
+
+string ctrl    = chs("ctrl");                 // op:/obj/tf24/CTRL
+int   offset   = chi("csv_offset");
+float speed    = chf("speed");
+float dragk    = chf("drag");
+float curlamp  = chf("curl_amp");
+float curlfreq = chf("curl_freq");
+float steer_r  = chf("steer_radius");
+float steer    = chf("steer_strength");
+float loud_w   = chf("loud_weight");
+float lvfloor  = chf("level_floor");
+float lvgamma  = chf("level_gamma");
+float flashgain = chf("flash_gain");
+float flashage = chf("flash_age");
+vector mic     = chv("tf24_pos");
+float omni_flow = chf("omni_flow_gain");      // visual aid (see 00a): brightness of its flow curves
+float omni_wall = chf("omni_wall_gain");      // ... and of the marks it leaves on the walls
+
+int nrows = npoints(ctrl);
+int row   = int(rint(@Frame)) - 1 + offset;
+float dt  = f@TimeInc;
+
+string bands[] = array("1k", "2k", "4k");
+float  banda[] = array(0.35, 0.55, 0.45);
+int b = clamp(i@band, 0, 2);
+string tag = bands[b];
+
+float level = ctl(ctrl, "magnitude_" + tag, "mean_magnitude_" + tag, row, nrows);
+float swirl = ctl(ctrl, "curl_" + tag, "mean_curl_" + tag, row, nrows);
+float kick  = ctl(ctrl, "kick_" + tag, "mean_kick_" + tag, row, nrows);
+float loud  = ctl(ctrl, "loud", "mean_loud", row, nrows);
+float exposure = lerp(1.0 - loud_w, 1.0, loud);   // wall hits only: the flow curves get theirs in 06
+
+vector vel = v@v;
+
+// reverberant swirl
+vector q = v@P * curlfreq + set(0.0, 0.0, @Time * 0.15);
+vector c = curlnoise(q);
+vel += c * (curlamp * (0.15 + swirl) * dt);
+
+// bend toward the measured propagation direction close to the TF24 (its sign is never flipped)
+if (row >= 0 && row < nrows)
+{
+    vector dirb = point(ctrl, "dir_" + tag, row);
+    float w = 1.0 - smooth(0.0, steer_r, distance(v@P, mic));
+    w = w * w * steer;
+    float sp0 = length(vel);
+    if (sp0 > 1e-5 && w > 0.0 && length(dirb) > 0.5)
+        vel = normalize(lerp(vel / sp0, dirb, clamp(w * dt * 8.0, 0.0, 1.0))) * sp0;
+}
+
+vel *= exp(-dragk * dt);
+v@prevP = v@P;
+v@P += vel * dt;
+v@v = vel;
+
+// brightness of the flow at this moment (without the exposure of the music), and the energy a wall hit would leave (used by 01)
+float x    = clamp(f@age / max(f@lifespan, 1e-3), 0.0, 1.0);
+float fade = smooth(0.0, 0.08, x) * (1.0 - smooth(0.55, 1.0, x));
+float slow = clamp(length(vel) / max(speed * 0.8, 1e-3), 0.0, 1.0);
+float lv   = lerp(lvfloor, 1.0, pow(clamp(level, 0.0, 1.0), lvgamma));
+float fresh = exp(-f@age / max(flashage, 1e-3));
+f@bright = fade * banda[b] * (0.15 + 0.85 * slow) * lv * (1.0 + flashgain * kick * fresh);
+f@drive  = clamp((0.35 + 0.65 * level) * exposure, 0.0, 1.0);
+if (i@omni == 1)
+{
+    f@bright *= omni_flow;
+    f@drive *= omni_wall;
+}
+
+if (f@age >= f@lifespan) i@dead = 1;

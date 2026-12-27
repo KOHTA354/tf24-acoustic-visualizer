@@ -1,0 +1,30 @@
+// 04_wall_map_spawn.vfl  -- turn hits in EMPTY voxels into new map points
+// Node: Attribute Wrangle INSIDE the Solver SOP, Run Over = Points
+//   input 0 = this frame's hits (00d), input 1 = Prev_Frame (the map BEFORE 03, read only)
+// Merge the result with 03. Exactly one hit per voxel survives (the first match), so no duplicates are created.
+
+float gain = chf("strength_gain");
+
+int known = findattribval(1, "point", "vkey", i@vkey, 0);
+int first = findattribval(0, "point", "vkey", i@vkey, 0);
+if (known >= 0 || first != @ptnum)
+{
+    removepoint(0, @ptnum);
+}
+else
+{
+    int same[] = findattribval(0, "point", "vkey", i@vkey);
+    float sum = 0.0;
+    float peak = 0.0;
+    foreach (int h; same)
+    {
+        float e = point(0, "hit_energy", h);
+        sum += e;
+        peak = max(peak, e);
+    }
+    f@map_strength = 1.0 - exp(-gain * sum);
+    f@pulse_val = peak;
+    i@hit_count = len(same);
+    i@born_frame = int(rint(@Frame));
+    v@surfN = v@hitN;                          // used by the graze fade in 06
+}
