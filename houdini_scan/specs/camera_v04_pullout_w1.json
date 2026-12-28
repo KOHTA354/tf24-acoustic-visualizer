@@ -1,0 +1,61 @@
+{
+  "note": "v04 one take, pull-out version: identical to camera_v04_one_take.json up to branch_frame, then one C2 move up through the ceiling to the mirrored W1 view (-X side), at rest from land_frame. Polar around the look-at point: quintic in log distance, azimuth, elevation and target, plus two smooth bumps per coordinate.",
+  "lens": {
+    "aperture_mm": 36.0,
+    "focal_mm": 28.0
+  },
+  "base": "camera_v04_one_take.json",
+  "end_frame": 3850,
+  "pullout": {
+    "branch_frame": 2881,
+    "land_frame": 3619,
+    "land_eye": [
+      -9.361,
+      34.941,
+      15.872
+    ],
+    "land_target": [
+      -0.111,
+      2.898,
+      -0.15
+    ],
+    "shape_format": "[log distance, azimuth, elevation, target x, y, z] of the even and the odd bump",
+    "shape": [
+      [
+        -0.246,
+        -0.039,
+        -0.008,
+        1.126,
+        1.122,
+        -0.458
+      ],
+      [
+        -0.081,
+        -0.057,
+        -0.205,
+        -0.124,
+        -0.201,
+        0.113
+      ]
+    ]
+  },
+  "look": {
+    "ceiling_gain": 0.0,
+    "back_wall_gain": 0.5,
+    "width_flow": 2.0,
+    "width_map": 3.0,
+    "width_strokes": 2.0
+  },
+  "look_ramp": {
+    "note": "look = 1 at branch_frame -> the values above at land_frame (smoothstep). Ceiling and outline follow the camera height [m].",
+    "ceiling_fade_y": [
+      5.2,
+      7.6
+    ],
+    "outline_fade_y": [
+      12.0,
+      28.0
+    ],
+    "back_wall_soft": 0.12
+  }
+}

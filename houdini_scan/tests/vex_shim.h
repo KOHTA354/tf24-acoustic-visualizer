@@ -86,6 +86,7 @@ extern std::map<string, Val> g_ch;
 extern std::map<string, string> g_chs;
 struct Kill { int p; }; extern std::vector<int> g_kill, g_killprim;
 inline Geo* geo(int i) { return g_in[i]; }
+inline int haspointattrib(int g, const string& n) { return g_in[g] && g_in[g]->a.count(n); }
 inline Geo* geo(const string& s) { if (!g_op.count(s) && g_errors++ < 20) printf("NO GEOMETRY %s\n", s.c_str()); return g_op[s]; }
 template <class G> Get point(G g, const string& n, int p) { return {geo(g), n, p, false}; }
 template <class G> Get detail(G g, const string& n, int) { return {geo(g), n, 0, true}; }

@@ -228,6 +228,64 @@ VEX を直したら Python Shell で `b.reload_vex()` を実行する。
    音は `houdini_scan/audio/forever_v04_final.wav` を先頭（0 秒）に合わせる。以下は v01〜v03 の場合。
 6. 音: `data/raw/music/forever_test.wav` を置き、**20.767 秒**（= 1246 / 60）の位置を連番の先頭に合わせる。
 
+### v04 の引き視点とマーカー（試作）
+
+v04 のシーン・キャッシュ・EXR は変えない。`render_wide.py` は v04 のシーンをメモリ上でだけ変え、保存しない。
+
+```bash
+hython houdini_scan/scripts/render_wide.py --view houdini_scan/specs/camera_v04_w1.json --frames 919 2383 3601
+```
+
+- `camera_v04_w1.json`: 天井を消した斜め俯瞰（28 mm）。`camera_v04_w2.json`: 後壁の最上部からの内観（16 mm）。
+  遠い点は細くなって消えるので、`look` で点と線を太くする（`vex/07_wide_view.vfl`）。`--set width_map=2.5 --tag test` で別フォルダに試せる。
+- `camera_v04_pullout_w1.json`（試作済み）: 48.0 秒（フレーム 2881）までは v04 と同じカメラで、そこから天井を抜けて 60.3 秒に W1 俯瞰へ着地する。
+  48.0 秒までは `renders/v04_full/` の EXR をそのまま使い、描くのは 2882〜3850 だけ。天井の消え方・太さ・輪郭線は `look_ramp` で決まる。
+
+  ```bash
+  caffeinate -i hython houdini_scan/scripts/render_wide.py --view houdini_scan/specs/camera_v04_pullout_w1.json --resume --frames $(seq 2882 3850)
+  ```
+
+  マーカーは `marker_overlay.py --view v04_pullout_w1 --hall`（輪郭線は天井の上に出てから自動で現れる）。
+- `camera_v04_pullout_e1.json`（D1 / D2 の元）: 48.0 秒まで v04 と同じカメラ、52.28 秒の拍で天井を最高速度 9.8 m/s で通過し、56.8 秒から正中軸（X = 0）を
+  視線方向に約 0.9 m だけゆっくり引いて、60.3 秒に完全静止する。採用した D2 の描画（途中で止まっても同じコマンドで続きから）:
+
+  ```bash
+  caffeinate -i hython houdini_scan/scripts/render_wide.py --view houdini_scan/specs/camera_v04_pullout_e1_d2.json --blur --tag blur --resume --frames $(seq 2882 3850)
+  ```
+
+  出力は `renders/v04_pullout_e1_d2_blur/`。`--blur --tag blur` を外すとブラーなしで `renders/v04_pullout_e1_d2/` に出る。マーカーは `marker_overlay.py --view v04_pullout_e1_d2 --hall`。
+- `camera_v04_pullout_e1_d2.json`（**本番に採用**）/ `_d1`（比較用）: E1 と同じ動きで、56.8〜60.3 秒のドリフトだけを約 3.8 m / 2.4 m に強めた版。
+- 音に連動する SP マーカー（2D 後合成のみ。本番は s3）: `marker_overlay.py` に `--pulse s1`（リング半径 1.0〜1.6 倍）または `--pulse s3`（1.0〜1.35 倍 ＋ 強いアタックで
+  細い波紋を 1 回）を付ける。中心点・十字・文字は動かず、大きさは画面の px で決まる。音量は最終音声の RMS、アタックはタイムライン CSV から取る。
+- 全編の結合: 48.0 秒までの v04 と D2 の 969 枚をつなぎ、仕上げ・マーカー・輪郭線・黒フェード・音声を入れて ProRes 422 HQ（10 bit）で書き出す。
+  `--marker none / m1 / s1 / s3` と `--tail-map-gain`（突破後の壁 Gain、既定 0.25）は、EXR を描き直さずに変えられる。既存の出力は上書きしない。
+
+  ```bash
+  uv run python houdini_scan/scripts/assemble_final.py --marker s3 --out houdini_scan/renders/v04_final/tf24_v04_final_s3.mov
+  ```
+- `camera_v04_launch_p1.json` / `_p2` / `_p3`（比較用の設計）: 同じ W1 俯瞰へ、タメ → 急加速 → 長い減速で抜ける版。天井（8.0 m）の通過を拍に合わせ、
+  そこを最高速度にしている。分岐までは v04 と同じカメラなので EXR を流用できる。
+
+  | 案 | 分岐 | 天井通過 | 最高速度 | ほぼ着地 / 静止 | 新規の枚数 |
+  | --- | --- | --- | --- | --- | --- |
+  | P1 | 48.0 秒 | 51.80 秒 | 11.8 m/s | 56.5 / 58.4 秒 | 969 |
+  | P2 | 52.0 秒 | 53.67 秒 | 15.6 m/s | 56.9 / 57.9 秒 | 729 |
+  | P3 | 48.0 秒 | 52.28 秒 | 9.4 m/s | 57.6 / 59.3 秒 | 969 |
+
+  `look_keys` が天井のフェード、太さ、輪郭線、手前の壁の抑制（`wall_graze` = 真横から見た壁、`near_fade_m` = 近くの点と線）の時刻を決める。
+  `render_wide.py --blur --tag blur` はカメラの動きだけにモーションブラー（180° シャッター）を付ける。粒子の動きには付かない。
+- マーカー M1（2D）: 完成画に**加算**するグレーの PNG を書き出す。`--tf24` で TF24、`--hall` で八角形の輪郭線も描く。画面の端では自動で消える。
+
+  ```bash
+  uv run python houdini_scan/scripts/marker_overlay.py --view v04 --frames 301 919 2383 3391 --out houdini_scan/renders/marker_m1
+  ```
+
+- マーカー M2（Karma の別パス）: 音源をワイヤー箱で描く。箱の寸法（0.30×0.50×0.35 m）は**仮の値で、実測ではない**。
+
+  ```bash
+  hython houdini_scan/scripts/render_marker.py --camera houdini_scan/specs/camera_v04_one_take.json --frames 301 919 2383 3391
+  ```
+
 ## 6. 補助演出: 全方向放射
 
 粒子の 15 % は 65° の範囲ではなく全方向へ放射している。ホールの**空間輪郭を可視化するための補助演出**で、

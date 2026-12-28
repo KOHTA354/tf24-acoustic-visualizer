@@ -1,0 +1,76 @@
+{
+  "note": "v04 one take, launch P2: identical to camera_v04_one_take.json up to branch_frame, then rocket: ceiling on the beat at 53.67 s (15.7 m/s), arrival at 57.0 s, at rest from 57.9 s. Quintic B-spline (C2 at the branch); controls = [eye x, y, z, yaw deg, pitch deg].",
+  "lens": {
+    "aperture_mm": 36.0,
+    "focal_mm": 28.0
+  },
+  "base": "camera_v04_one_take.json",
+  "end_frame": 3850,
+  "pullout": {
+    "branch_frame": 3121,
+    "land_frame": 3475,
+    "land_eye": [-9.361, 34.941, 15.872],
+    "land_target": [-0.111, 2.898, -0.15],
+    "knot_frames": [3146, 3171, 3197, 3222, 3247, 3272, 3297, 3342, 3387, 3432],
+    "controls": [
+      [-6.5377, 3.3819, 4.7156, 38.0872, -12.603],
+      [-7.1779, 3.6316, 3.2676, 36.7212, -16.7505],
+      [-1.635, 3.0154, 4.1496, 34.9358, -21.9937],
+      [-0.3317, 8.007, 10.2141, 33.0356, -27.1861],
+      [-3.5127, 13.3289, 13.1286, 31.0633, -32.4088],
+      [-5.6033, 18.8446, 15.4823, 30.1041, -38.7514],
+      [-7.598, 24.6454, 15.7798, 29.9196, -45.667],
+      [-8.3019, 29.4506, 15.8786, 30.1105, -51.4061],
+      [-8.9955, 33.0352, 15.8233, 30.1243, -56.5124],
+      [-9.2563, 34.4043, 15.8717, 30.077, -58.6796]
+    ]
+  },
+  "look": {
+    "ceiling_gain": 0.0,
+    "back_wall_gain": 0.5,
+    "width_flow": 2.0,
+    "width_map": 3.0,
+    "width_strokes": 2.0
+  },
+  "look_keys": {
+    "note": "[frame, value], smoothstep between the keys; before the branch = the plain v04 look. The ends are the W1 look.",
+    "ceiling_gain": [
+      [3133, 1.0],
+      [3215, 0.0]
+    ],
+    "back_wall_gain": [
+      [3133, 1.0],
+      [3215, 0.3],
+      [3311, 0.3],
+      [3415, 0.5]
+    ],
+    "back_wall_soft": [
+      [3121, 0.12],
+      [3122, 0.12]
+    ],
+    "wall_graze": [
+      [3133, 0.0],
+      [3215, 0.3]
+    ],
+    "near_fade_m": [
+      [3133, 0.0],
+      [3209, 4.0]
+    ],
+    "width_flow": [
+      [3133, 1.0],
+      [3355, 2.0]
+    ],
+    "width_map": [
+      [3133, 1.0],
+      [3355, 3.0]
+    ],
+    "width_strokes": [
+      [3133, 1.0],
+      [3355, 2.0]
+    ],
+    "outline": [
+      [3233, 0.0],
+      [3321, 1.0]
+    ]
+  }
+}

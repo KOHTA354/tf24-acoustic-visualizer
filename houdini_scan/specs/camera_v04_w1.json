@@ -1,0 +1,25 @@
+{
+  "note": "v04 wide view W1: dollhouse from outside, above the right rear. The ceiling layer is removed. A slow 8 degree arc that rises from 52 to 60 degrees; the camera never crosses the plane of a wall (edge-on walls become bright lines).",
+  "lens": {
+    "aperture_mm": 36.0,
+    "focal_mm": 28.0
+  },
+  "keys_format": "[frame, [eye x, y, z], [look-at x, y, z]]",
+  "end_frame": 3850,
+  "outside": true,
+  "look": {
+    "ceiling_gain": 0.0,
+    "back_wall_gain": 0.5,
+    "width_flow": 2.0,
+    "width_map": 3.0,
+    "width_strokes": 2.0
+  },
+  "keys": [
+    [1, [9.531, 31.419, 21.237], [1.09, 2.577, 0.345]],
+    [771, [9.862, 32.269, 20.261], [1.119, 2.649, 0.249]],
+    [1541, [10.103, 33.017, 19.207], [1.136, 2.716, 0.152]],
+    [2311, [10.275, 33.742, 18.135], [1.14, 2.781, 0.051]],
+    [3081, [10.353, 34.356, 17.005], [1.132, 2.842, -0.049]],
+    [3850, [10.361, 34.941, 15.872], [1.111, 2.898, -0.15]]
+  ]
+}

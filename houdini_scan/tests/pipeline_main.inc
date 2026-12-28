@@ -27,6 +27,15 @@ static int units() {   // small hand-made cases that random particles rarely hit
       for (float d : {0.3f, 1.0f, 3.0f}) { int p = m.add(); setpointattrib_to(m, "P", p, mk(V{d, 2, 0})); setpointattrib_to(m, "surfN", p, mk(V{-1, 0, 0})); setpointattrib_to(m, "map_strength", p, mk(1.f)); setpointattrib_to(m, "pulse_val", p, mk(0.f)); }
       points(n06_cam_safety_fade::run, m, nullptr, 10); auto& t = m.a["tf24_alpha"].d;
       if (m.pts.size() != 2 || !(t[1].f > 0.05f && t[1].f < 0.95f * t[2].f)) { bad++; printf("UNIT 06\n"); } }
+    { Geo m; use("07_wide_view"); g_ch["eye"] = mk(V{0, 30, 20}); g_ch["ceiling_gain"] = mk(0.f); g_ch["back_wall_gain"] = mk(0.5f); g_ch["width_scale"] = mk(3.f);
+      V at[] = {{0, 8, 0}, {0, 0, 0}, {0, 2, 11.5f}, {0, 2, -11.5f}}, n[] = {{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}};   // ceiling, floor, near wall, far wall
+      for (int i = 0; i < 4; i++) { int p = m.add(); setpointattrib_to(m, "P", p, mk(at[i])); setpointattrib_to(m, "surfN", p, mk(n[i])); setpointattrib_to(m, "Cd", p, mk(V{0, 1, 0})); setpointattrib_to(m, "tf24_alpha", p, mk(0.4f)); setpointattrib_to(m, "pscale", p, mk(0.01f)); }
+      points(n07_wide_view::run, m, nullptr, 10); auto& t = m.a["tf24_alpha"].d; auto near = [](float a, float b) { return std::fabs(a - b) < 1e-5f; };
+      if (m.pts.size() != 3 || !near(t[1].f, 0.4f) || !near(t[2].f, 0.2f) || !near(t[3].f, 0.4f) || !near(m.a["pscale"].d[1].f, 0.03f)) { bad++; printf("UNIT 07\n"); } }
+    for (int mode = 0; mode < 2; mode++) { Geo m; use("07_wide_view"); g_ch["eye"] = mk(V{0, 10, 11}); if (mode) g_ch["wall_graze"] = mk(0.3f); else g_ch["near_fade_m"] = mk(4.f);   // flying over a wall
+      V at[] = {{0, 8, 11.5f}, {0, 2, -11.5f}}, n[] = {{0, 0, -1}, {0, 0, 1}};   // the wall below, the far wall
+      for (int i = 0; i < 2; i++) { int p = m.add(); setpointattrib_to(m, "P", p, mk(at[i])); setpointattrib_to(m, "surfN", p, mk(n[i])); setpointattrib_to(m, "Cd", p, mk(V{0, 1, 0})); setpointattrib_to(m, "tf24_alpha", p, mk(0.4f)); }
+      points(n07_wide_view::run, m, nullptr, 10); auto& t = m.a["tf24_alpha"].d; if (!(t[0].f < 0.37f) || std::fabs(t[1].f - 0.4f) > 1e-5f) { bad++; printf("UNIT 07 launch %d %g %g\n", mode, t[0].f, t[1].f); } }
     for (int mode = 0; mode < 5; mode++) { Geo c, l; use("06_cam_safety_fade:flow"); g_ch["eye"] = mk(V{0, 2, 0});   // exposure: 0 silence, 1 loud, 2 old scene without ctrl, 3 silence in the intro, 4 silence after it
       for (int i = 0; i < 2; i++) { int p = c.add(); setpointattrib_to(c, "flow_loud", p, mk((float)i)); setpointattrib_to(c, "time_s", p, mk(mode == 4 ? 5.f : 1.f)); }
       if (mode > 2) { g_ch["intro_floor"] = mk(0.3f); g_ch["intro_end_s"] = mk(4.f); }

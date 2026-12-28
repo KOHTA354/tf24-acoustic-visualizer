@@ -1,0 +1,45 @@
+// 07_wide_view.vfl  -- wide shots only: thin out the ceiling / the near walls, thicken points and lines
+// Node: Attribute Wrangle, Run Over = Points, between 06 and OUT_* (added in memory by scripts/render_wide.py; the v04
+//   scene does not contain it). Works on what 06 has written, so the caches are reused unchanged.
+// surfN points into the hall: ceiling = down; a wall whose surfN points away from the camera is seen from outside.
+
+vector eye = chv("eye");
+float ceiling = chf("ceiling_gain");          // 1 = as in 06, 0 = removed
+float back = chf("back_wall_gain");           // walls seen from outside the hall
+float soft = chf("back_wall_soft");           // |cos| over which that sets in (0 = at once): no jump when the camera flies over
+float wgraze = chf("wall_graze");             // walls seen closer to edge-on than this |cos| fade (0 = off): no bright
+                                              //   line when the camera flies over a wall
+float nearby = chf("near_fade_m");            // everything closer than this fades (0 = off): no flashes during a launch
+float level = chf("level_gain");              // brightness of this layer
+float widen = chf("width_scale");             // points and lines
+
+float k = level;
+float d = length(eye - v@P);
+if (nearby > 0.0) k *= smooth(0.25 * nearby, nearby, d);
+if (haspointattrib(0, "surfN"))
+{
+    vector n = point(0, "surfN", @ptnum);
+    float facing = dot(normalize(eye - v@P), n);
+    if (n.y < -0.5) k *= ceiling;
+    else if (abs(n.y) <= 0.5 && facing < 0.0)
+    {
+        float t = 1.0;
+        if (soft > 0.0) t = smooth(0.0, soft, -facing);
+        k *= lerp(1.0, back, t);
+    }
+    if (wgraze > 0.0 && abs(n.y) <= 0.5) k *= smooth(0.0, wgraze, abs(facing));
+}
+
+// colour x opacity: brighten the opacity first, then the colour
+float a = f@tf24_alpha * k;
+f@tf24_alpha = min(a, 1.0);
+if (a > 1.0) v@Cd *= a;
+
+float w = point(0, "width", @ptnum);
+float size = point(0, "pscale", @ptnum);
+if (haspointattrib(0, "width")) setpointattrib(0, "width", @ptnum, widen * w);
+if (haspointattrib(0, "pscale"))
+{
+    if (a < 0.004) removepoint(0, @ptnum);     // points only: removing curve points would re-join lines
+    else setpointattrib(0, "pscale", @ptnum, widen * size);
+}

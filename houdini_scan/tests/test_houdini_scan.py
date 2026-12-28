@@ -185,7 +185,7 @@ def test_builder_wires_the_network(monkeypatch, tmp_path):
         assert f"/cache/{B.NAME}/" in n[f"cache_{name}"].parms["file"].value
     assert f"/renders/{B.NAME}/" in hou.node("/stage/karma_poc").parms["picture"].value
     wrangles = B.vex_wrangles(hou)
-    assert len(wrangles) == len(B.VEX_PARMS)
+    assert len(wrangles) == len(B.VEX_PARMS) - 1  # all but 07, which only render_wide.py adds
     for w in wrangles:  # no VEX in the scene: the snippet is an expression that reads an existing file
         stem = re.search(r"vex/(\w+)\.vfl", w.parm("snippet").expression())[1]
         assert stem in STEMS and w.parm("snippet").value is None

@@ -148,6 +148,16 @@ VEX_PARMS = {
     "06_cam_safety_fade:flow": {**_FADE, "layer": FLOW_LAYER, "gain": 1.0},
     "06_cam_safety_fade:map": {**_FADE, "layer": MAP_LAYER, "gain": 1.0},
     "06_cam_safety_fade:strokes": {**_FADE, "layer": STROKE_LAYER, "gain": 1.0},
+    "07_wide_view": {  # wide shots only: added in memory by render_wide.py, not part of this scene
+        "eye": (0.0, 0.0, 0.0),
+        "ceiling_gain": 1.0,
+        "back_wall_gain": 1.0,
+        "back_wall_soft": 0.0,
+        "wall_graze": 0.0,
+        "near_fade_m": 0.0,
+        "level_gain": 1.0,
+        "width_scale": 1.0,
+    },
 }
 TRAIL_FRAMES = 60  # 1 s flow curves
 # point attributes worth writing to disk (everything else is dropped before the cache: the flow curves alone would
